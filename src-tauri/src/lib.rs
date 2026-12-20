@@ -2,12 +2,14 @@ mod audio;
 mod models;
 
 use audio::engine::AudioEngineHandle;
+use audio::fakeyou::FakeYouClient;
 use audio::recorder::resolve_recordings_dir;
 use audio::tts::{curated_tts_voices, synthesize_tts};
 use models::{
     builtin_presets, resolve_models_dir, scan_ai_models, AiModelInfo, AudioCleanupConfig,
-    AudioDevicesResponse, DspParams, EngineStatus, OverlayConfig, RecordingItem, ShortcutInfo,
-    SoundItem, StopRecordingResult, TtsSpeakResult, TtsVoiceInfo, VoicePreset,
+    AudioDevicesResponse, DspParams, EngineStatus, FakeYouSessionInfo, FakeYouVoice,
+    OverlayConfig, RecordingItem, ShortcutInfo, SoundItem, StopRecordingResult, TtsSpeakResult,
+    TtsVoiceInfo, VoicePreset,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +20,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 struct AppState {
     engine: Arc<AudioEngineHandle>,
+    fakeyou: Arc<FakeYouClient>,
     overlay: Mutex<OverlayConfig>,
     shortcuts: Mutex<Vec<ShortcutInfo>>,
     favorite_presets: Mutex<Vec<String>>,
@@ -249,6 +252,89 @@ async fn speak_tts(
     Ok(TtsSpeakResult {
         duration_sec,
         engine_used,
+        saved_sound,
+    })
+}
+
+#[tauri::command]
+async fn fakeyou_list_voices(
+    state: State<'_, AppState>,
+    force_refresh: bool,
+) -> Result<Vec<FakeYouVoice>, String> {
+    let fy = Arc::clone(&state.fakeyou);
+    tauri::async_runtime::spawn_blocking(move || fy.list_voices(force_refresh))
+        .await
+        .map_err(|e| format!("Error interno cargando catálogo FakeYou: {e}"))?
+}
+
+#[tauri::command]
+fn fakeyou_session(state: State<'_, AppState>) -> FakeYouSessionInfo {
+    state.fakeyou.session_info()
+}
+
+#[tauri::command]
+async fn fakeyou_login(
+    state: State<'_, AppState>,
+    username_or_email: String,
+    password: String,
+) -> Result<FakeYouSessionInfo, String> {
+    let fy = Arc::clone(&state.fakeyou);
+    tauri::async_runtime::spawn_blocking(move || fy.login(&username_or_email, &password))
+        .await
+        .map_err(|e| format!("Error interno iniciando sesión FakeYou: {e}"))?
+}
+
+#[tauri::command]
+fn fakeyou_logout(state: State<'_, AppState>) -> FakeYouSessionInfo {
+    state.fakeyou.logout()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn speak_fakeyou(
+    state: State<'_, AppState>,
+    text: String,
+    model_token: String,
+    voice_title: Option<String>,
+    preset_id: Option<String>,
+    save_to_soundboard: bool,
+    fallback_output: Option<String>,
+) -> Result<TtsSpeakResult, String> {
+    let engine = Arc::clone(&state.engine);
+    let fy = Arc::clone(&state.fakeyou);
+    let sr = engine.current_sample_rate();
+    let text_clone = text.clone();
+
+    let (samples, duration_sec) = tauri::async_runtime::spawn_blocking(move || {
+        fy.synthesize(&model_token, &text_clone, preset_id.as_deref(), sr)
+    })
+    .await
+    .map_err(|e| format!("Error interno en FakeYou TTS: {e}"))??;
+
+    let saved_sound = if save_to_soundboard {
+        let short_name: String = text.trim().chars().take(24).collect();
+        let label = match voice_title {
+            Some(ref t) if !t.trim().is_empty() => {
+                let short_v: String = t.trim().chars().take(16).collect();
+                format!("FY ({short_v}): {short_name}")
+            }
+            _ => format!("FakeYou: {short_name}"),
+        };
+        Some(engine.insert_sound_samples(
+            label,
+            "fakeyou://generado".into(),
+            samples.clone(),
+            duration_sec,
+        ))
+    } else {
+        None
+    };
+
+    engine.play_samples(Arc::new(samples), 1.0, fallback_output)?;
+
+    Ok(TtsSpeakResult {
+        duration_sec,
+        engine_used: "FakeYou Comunidad".into(),
         saved_sound,
     })
 }
@@ -588,6 +674,7 @@ pub fn run() {
         )
         .manage(AppState {
             engine,
+            fakeyou: Arc::new(FakeYouClient::new()),
             overlay: Mutex::new(OverlayConfig::default()),
             shortcuts: Mutex::new(Vec::new()),
             favorite_presets: Mutex::new(vec![
@@ -628,6 +715,11 @@ pub fn run() {
             play_test_tone,
             list_tts_voices,
             speak_tts,
+            fakeyou_list_voices,
+            fakeyou_session,
+            fakeyou_login,
+            fakeyou_logout,
+            speak_fakeyou,
             list_ai_models,
             import_ai_model,
             select_ai_model,

@@ -49,6 +49,8 @@ import type {
   AudioMeterEvent,
   DspParams,
   EngineStatus,
+  FakeYouSessionInfo,
+  FakeYouVoice,
   OverlayConfig,
   RecordingItem,
   ShortcutInfo,
@@ -61,8 +63,9 @@ import type {
 
 type MainTab = "voices" | "tts" | "recorder" | "soundboard" | "lab" | "ai" | "settings";
 type SettingsSubTab = "audio" | "overlay" | "shortcuts" | "apps" | "updates";
+type TtsProvider = "edge" | "fakeyou";
 
-const APP_VERSION = "0.4.0";
+const APP_VERSION = "0.5.0";
 const FAVORITES_KEY = "voicehispano_favs_v1";
 const SIDEBAR_KEY = "voicehispano_sidebar_open_v1";
 const CUSTOM_VOICES_KEY = "voicehispano_custom_voices_v1";
@@ -242,6 +245,7 @@ export default function App() {
   });
 
   // TTS composer state
+  const [ttsProvider, setTtsProvider] = useState<TtsProvider>("edge");
   const [ttsText, setTtsText] = useState("¡Hola equipo! Probando la voz de texto a voz en VoiceHispano.");
   const [ttsVoiceId, setTtsVoiceId] = useState("es-PE-AlexNeural");
   const [ttsPresetId, setTtsPresetId] = useState("clean");
@@ -249,6 +253,18 @@ export default function App() {
   const [ttsPitch, setTtsPitch] = useState(0);
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsInfo, setTtsInfo] = useState<string | null>(null);
+
+  // FakeYou community TTS state
+  const [fyVoices, setFyVoices] = useState<FakeYouVoice[]>([]);
+  const [fyLoading, setFyLoading] = useState(false);
+  const [fyLangFilter, setFyLangFilter] = useState<"es" | "en" | "featured" | "all">("es");
+  const [fySearch, setFySearch] = useState("");
+  const [fySelectedToken, setFySelectedToken] = useState("");
+  const [fySession, setFySession] = useState<FakeYouSessionInfo>({ loggedIn: false, username: null });
+  const [fyShowLogin, setFyShowLogin] = useState(false);
+  const [fyUserInput, setFyUserInput] = useState("");
+  const [fyPassInput, setFyPassInput] = useState("");
+  const [fyAuthBusy, setFyAuthBusy] = useState(false);
 
   // Auto-updater state
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
@@ -369,6 +385,57 @@ export default function App() {
     if (!inTauri) return;
     try {
       setRecordings(await invoke<RecordingItem[]>("list_recordings"));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const loadFakeYouCatalog = async (forceRefresh = false) => {
+    if (!inTauri) return;
+    setFyLoading(true);
+    setError(null);
+    try {
+      const [list, sess] = await Promise.all([
+        invoke<FakeYouVoice[]>("fakeyou_list_voices", { forceRefresh }),
+        invoke<FakeYouSessionInfo>("fakeyou_session"),
+      ]);
+      setFyVoices(list);
+      setFySession(sess);
+      if (!fySelectedToken) {
+        const firstEs = list.find((v) => v.langPrimary === "es") ?? list[0];
+        if (firstEs) setFySelectedToken(firstEs.token);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setFyLoading(false);
+    }
+  };
+
+  const handleFakeYouLogin = async () => {
+    if (!inTauri) return;
+    setFyAuthBusy(true);
+    setError(null);
+    try {
+      const sess = await invoke<FakeYouSessionInfo>("fakeyou_login", {
+        usernameOrEmail: fyUserInput,
+        password: fyPassInput,
+      });
+      setFySession(sess);
+      setFyPassInput("");
+      setFyShowLogin(false);
+      setTtsInfo(`Conectado a FakeYou como ${sess.username ?? fyUserInput}.`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setFyAuthBusy(false);
+    }
+  };
+
+  const handleFakeYouLogout = async () => {
+    if (!inTauri) return;
+    try {
+      setFySession(await invoke<FakeYouSessionInfo>("fakeyou_logout"));
     } catch (e) {
       setError(String(e));
     }
@@ -658,15 +725,29 @@ export default function App() {
     setTtsInfo(null);
     setTtsBusy(true);
     try {
-      const res = await invoke<TtsSpeakResult>("speak_tts", {
-        text: ttsText,
-        voiceId: ttsVoiceId,
-        rate: ttsRate,
-        pitch: ttsPitch,
-        presetId: ttsPresetId === "clean" ? null : ttsPresetId,
-        saveToSoundboard,
-        fallbackOutput: selectedMonitor || selectedVirtualOut || null,
-      });
+      let res: TtsSpeakResult;
+      if (ttsProvider === "fakeyou") {
+        const chosen = fyVoices.find((v) => v.token === fySelectedToken);
+        setTtsInfo("Enviando a la cola de FakeYou... (suele tardar 4–15 s)");
+        res = await invoke<TtsSpeakResult>("speak_fakeyou", {
+          text: ttsText,
+          modelToken: fySelectedToken,
+          voiceTitle: chosen?.title ?? null,
+          presetId: ttsPresetId === "clean" ? null : ttsPresetId,
+          saveToSoundboard,
+          fallbackOutput: selectedMonitor || selectedVirtualOut || null,
+        });
+      } else {
+        res = await invoke<TtsSpeakResult>("speak_tts", {
+          text: ttsText,
+          voiceId: ttsVoiceId,
+          rate: ttsRate,
+          pitch: ttsPitch,
+          presetId: ttsPresetId === "clean" ? null : ttsPresetId,
+          saveToSoundboard,
+          fallbackOutput: selectedMonitor || selectedVirtualOut || null,
+        });
+      }
       if (res.savedSound) {
         setSounds((prev) => [...prev, res.savedSound!]);
       }
@@ -676,6 +757,7 @@ export default function App() {
         }${status.running ? " → enviado al micrófono virtual" : " (inicia el motor para enviarlo a Zoom/Discord/Meet)"}.`,
       );
     } catch (e) {
+      setTtsInfo(null);
       setError(String(e));
     } finally {
       setTtsBusy(false);
@@ -857,6 +939,32 @@ export default function App() {
       }
     );
   }, [allPresets, status.activePresetId, status.dspParams]);
+
+  const filteredFakeYouVoices = useMemo(() => {
+    const q = fySearch.trim().toLowerCase();
+    return fyVoices
+      .filter((v) => {
+        if (fyLangFilter === "es" && v.langPrimary !== "es") return false;
+        if (fyLangFilter === "en" && v.langPrimary !== "en") return false;
+        if (fyLangFilter === "featured" && !v.featured) return false;
+        if (!q) return true;
+        return (
+          v.title.toLowerCase().includes(q) ||
+          v.creator.toLowerCase().includes(q) ||
+          v.language.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 80);
+  }, [fyVoices, fyLangFilter, fySearch]);
+
+  const fySpanishCount = useMemo(
+    () => fyVoices.filter((v) => v.langPrimary === "es").length,
+    [fyVoices],
+  );
+  const selectedFyVoice = useMemo(
+    () => fyVoices.find((v) => v.token === fySelectedToken) ?? null,
+    [fyVoices, fySelectedToken],
+  );
 
   const inPct = Math.min(100, Math.round(meter.inputPeak * 100));
   const outPct = Math.min(100, Math.round(meter.outputPeak * 100));
@@ -1303,161 +1411,376 @@ export default function App() {
 
           {/* ==================== TAB: TEXTO A VOZ IA ==================== */}
           {tab === "tts" && (
-            <div className="tts-layout">
-              <div className="vh-panel">
-                <div className="vh-panel-head">
-                  <div>
-                    <h2>Texto a Voz IA (Directo a Zoom / Discord / Meet)</h2>
-                    <p>
-                      Escribe cualquier frase y envíala con voces neuronales hispanas + cualquiera de las {presets.length} voces DSP encima.
-                    </p>
-                  </div>
+            <>
+              <div className="vh-toolbar">
+                <div className="chip-row" role="tablist" aria-label="Proveedor de Texto a Voz">
                   <button
                     type="button"
-                    className="btn-secondary danger"
-                    onClick={() => void handleStopSounds()}
+                    role="tab"
+                    aria-selected={ttsProvider === "edge"}
+                    className={`filter-chip ${ttsProvider === "edge" ? "active" : ""}`}
+                    onClick={() => setTtsProvider("edge")}
                   >
-                    <IconStop size={14} />
-                    Detener voz
+                    <IconSparkles size={13} />
+                    Edge Neural IA (Instantáneo • 15 voces)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={ttsProvider === "fakeyou"}
+                    className={`filter-chip ${ttsProvider === "fakeyou" ? "active" : ""}`}
+                    onClick={() => {
+                      setTtsProvider("fakeyou");
+                      if (fyVoices.length === 0 && !fyLoading) {
+                        void loadFakeYouCatalog(false);
+                      }
+                    }}
+                  >
+                    <IconMessage size={13} />
+                    FakeYou Comunidad ({fyVoices.length > 0 ? `${fyVoices.length} voces` : "3,700+ voces"})
                   </button>
                 </div>
 
-                <textarea
-                  className="tts-textarea"
-                  value={ttsText}
-                  maxLength={600}
-                  placeholder="Escribe aquí lo que quieres decir en la llamada... (Ctrl + Enter para hablar)"
-                  onChange={(e) => setTtsText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !ttsBusy) {
-                      e.preventDefault();
-                      void handleSpeakTts(false);
-                    }
-                  }}
-                />
-
-                <div className="chip-row">
-                  {QUICK_TTS_PHRASES.map((phrase) => (
+                {ttsProvider === "fakeyou" && (
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    {fySession.loggedIn ? (
+                      <>
+                        <span className="mini-tag live">FakeYou: {fySession.username}</span>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => void handleFakeYouLogout()}
+                        >
+                          Cerrar sesión
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setFyShowLogin((v) => !v)}
+                      >
+                        {fyShowLogin ? "Ocultar login" : "Iniciar sesión FakeYou"}
+                      </button>
+                    )}
                     <button
-                      key={phrase}
                       type="button"
-                      className="filter-chip"
-                      onClick={() => setTtsText(phrase)}
+                      className="btn-secondary"
+                      disabled={fyLoading}
+                      onClick={() => void loadFakeYouCatalog(true)}
                     >
-                      {phrase.slice(0, 34)}...
+                      <IconRefresh size={14} />
+                      {fyLoading ? "Cargando..." : "Actualizar catálogo"}
                     </button>
-                  ))}
+                  </div>
+                )}
+              </div>
+
+              {ttsProvider === "fakeyou" && fyShowLogin && !fySession.loggedIn && (
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>Conectar tu cuenta gratuita de FakeYou.com</h2>
+                      <p>
+                        FakeYou suele limitar las solicitudes anónimas; iniciar sesión con tu cuenta propia desbloquea la cola TTS (tu contraseña nunca se guarda en disco).
+                      </p>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                    <input
+                      type="text"
+                      className="rec-input"
+                      placeholder="Usuario o correo de FakeYou"
+                      value={fyUserInput}
+                      onChange={(e) => setFyUserInput(e.target.value)}
+                    />
+                    <input
+                      type="password"
+                      className="rec-input"
+                      placeholder="Contraseña"
+                      value={fyPassInput}
+                      onChange={(e) => setFyPassInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !fyAuthBusy) void handleFakeYouLogin();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={fyAuthBusy}
+                      onClick={() => void handleFakeYouLogin()}
+                    >
+                      {fyAuthBusy ? "Conectando..." : "Conectar cuenta"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="tts-layout">
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>
+                        {ttsProvider === "fakeyou"
+                          ? `FakeYou TTS${selectedFyVoice ? ` • ${selectedFyVoice.title}` : ""}`
+                          : "Texto a Voz IA (Directo a Zoom / Discord / Meet)"}
+                      </h2>
+                      <p>
+                        {ttsProvider === "fakeyou"
+                          ? "Genera audio con cualquier voz del catálogo público de FakeYou.com y reprodúcelo directo al micrófono virtual o guárdalo en Soundboard."
+                          : `Escribe cualquier frase y envíala con voces neuronales hispanas + cualquiera de las ${allPresets.length} voces DSP encima.`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary danger"
+                      onClick={() => void handleStopSounds()}
+                    >
+                      <IconStop size={14} />
+                      Detener voz
+                    </button>
+                  </div>
+
+                  <textarea
+                    className="tts-textarea"
+                    value={ttsText}
+                    maxLength={ttsProvider === "fakeyou" ? 450 : 600}
+                    placeholder="Escribe aquí lo que quieres decir en la llamada... (Ctrl + Enter para hablar)"
+                    onChange={(e) => setTtsText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !ttsBusy) {
+                        e.preventDefault();
+                        void handleSpeakTts(false);
+                      }
+                    }}
+                  />
+
+                  <div className="chip-row">
+                    {QUICK_TTS_PHRASES.map((phrase) => (
+                      <button
+                        key={phrase}
+                        type="button"
+                        className="filter-chip"
+                        onClick={() => setTtsText(phrase)}
+                      >
+                        {phrase.slice(0, 34)}...
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="slider-grid">
+                    <div className="field-col">
+                      <label htmlFor="tts-style">Estilo / Efecto DSP encima (opcional)</label>
+                      <select
+                        id="tts-style"
+                        className="vh-select"
+                        value={ttsPresetId}
+                        onChange={(e) => setTtsPresetId(e.target.value)}
+                      >
+                        <option value="clean">Voz Original Pura (Sin filtro DSP)</option>
+                        {presets
+                          .filter((p) => p.id !== "clean")
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              Estilo {p.name} ({p.category})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
+                    {ttsProvider === "edge" && (
+                      <>
+                        <div className="studio-fader">
+                          <div className="studio-fader-head">
+                            <span>Velocidad</span>
+                            <span>
+                              {ttsRate > 0 ? "+" : ""}
+                              {ttsRate}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-40}
+                            max={80}
+                            step={5}
+                            value={ttsRate}
+                            onChange={(e) => setTtsRate(parseInt(e.target.value, 10))}
+                          />
+                        </div>
+
+                        <div className="studio-fader">
+                          <div className="studio-fader-head">
+                            <span>Tono Neural</span>
+                            <span>
+                              {ttsPitch > 0 ? "+" : ""}
+                              {ttsPitch} Hz
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-40}
+                            max={40}
+                            step={2}
+                            value={ttsPitch}
+                            onChange={(e) => setTtsPitch(parseInt(e.target.value, 10))}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={
+                        ttsBusy ||
+                        !ttsText.trim() ||
+                        (ttsProvider === "fakeyou" && !fySelectedToken)
+                      }
+                      onClick={() => void handleSpeakTts(false)}
+                    >
+                      <IconSend size={15} />
+                      {ttsBusy
+                        ? ttsProvider === "fakeyou"
+                          ? "Generando en FakeYou..."
+                          : "Generando voz IA..."
+                        : ttsProvider === "fakeyou"
+                          ? "Generar y hablar (FakeYou)"
+                          : "Hablar ahora"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={
+                        ttsBusy ||
+                        !ttsText.trim() ||
+                        (ttsProvider === "fakeyou" && !fySelectedToken)
+                      }
+                      onClick={() => void handleSpeakTts(true)}
+                    >
+                      <IconPlus size={15} />
+                      Hablar y guardar en Soundboard
+                    </button>
+                    <span style={{ fontSize: 11.5, color: "var(--text-dim)", marginLeft: "auto" }}>
+                      {ttsText.length}/{ttsProvider === "fakeyou" ? 450 : 600} • Ctrl+Enter
+                    </span>
+                  </div>
+
+                  {ttsInfo && <div className="vh-banner info">{ttsInfo}</div>}
                 </div>
 
-                <div className="slider-grid">
-                  <div className="field-col">
-                    <label htmlFor="tts-style">Estilo / Efecto de personaje encima</label>
-                    <select
-                      id="tts-style"
-                      className="vh-select"
-                      value={ttsPresetId}
-                      onChange={(e) => setTtsPresetId(e.target.value)}
-                    >
-                      <option value="clean">Voz Neural Pura (Sin filtro DSP)</option>
-                      {presets
-                        .filter((p) => p.id !== "clean")
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            Estilo {p.name} ({p.category})
-                          </option>
+                {ttsProvider === "edge" ? (
+                  <div className="vh-panel">
+                    <div className="vh-panel-head">
+                      <div>
+                        <h2>Voces Hispanas IA ({ttsVoices.length})</h2>
+                        <p>Perú, México, España, Argentina, Colombia, Chile, Latino US u Offline.</p>
+                      </div>
+                    </div>
+                    <div className="tts-voice-list">
+                      {ttsVoices.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          className={`tts-voice-btn ${ttsVoiceId === v.id ? "active" : ""}`}
+                          onClick={() => setTtsVoiceId(v.id)}
+                        >
+                          <strong>{v.name}</strong>
+                          <span>
+                            {v.gender} • {v.style}
+                          </span>
+                          <span style={{ color: "#c4b5fd" }}>{v.engine}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="vh-panel">
+                    <div className="vh-panel-head">
+                      <div>
+                        <h2>Catálogo FakeYou ({fyVoices.length})</h2>
+                        <p>Busca entre voces de la comunidad (mostrando hasta 80 coincidencias).</p>
+                      </div>
+                    </div>
+
+                    <div className="search-input-wrap" style={{ maxWidth: "100%" }}>
+                      <IconSearch size={15} />
+                      <input
+                        type="text"
+                        placeholder="Buscar voz (narrador, loquendo, anime, doblaje...)"
+                        value={fySearch}
+                        onChange={(e) => setFySearch(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="chip-row">
+                      <button
+                        type="button"
+                        className={`filter-chip ${fyLangFilter === "es" ? "active" : ""}`}
+                        onClick={() => setFyLangFilter("es")}
+                      >
+                        Español ({fySpanishCount})
+                      </button>
+                      <button
+                        type="button"
+                        className={`filter-chip ${fyLangFilter === "featured" ? "active" : ""}`}
+                        onClick={() => setFyLangFilter("featured")}
+                      >
+                        Destacadas
+                      </button>
+                      <button
+                        type="button"
+                        className={`filter-chip ${fyLangFilter === "en" ? "active" : ""}`}
+                        onClick={() => setFyLangFilter("en")}
+                      >
+                        Inglés
+                      </button>
+                      <button
+                        type="button"
+                        className={`filter-chip ${fyLangFilter === "all" ? "active" : ""}`}
+                        onClick={() => setFyLangFilter("all")}
+                      >
+                        Todas
+                      </button>
+                    </div>
+
+                    {fyLoading ? (
+                      <div className="empty-box">
+                        <IconRefresh size={24} />
+                        <strong>Descargando catálogo de FakeYou...</strong>
+                      </div>
+                    ) : filteredFakeYouVoices.length === 0 ? (
+                      <div className="empty-box">
+                        <strong>Sin coincidencias</strong>
+                        <span>Prueba otro término o cambia el filtro de idioma.</span>
+                      </div>
+                    ) : (
+                      <div className="tts-voice-list">
+                        {filteredFakeYouVoices.map((v) => (
+                          <button
+                            key={v.token}
+                            type="button"
+                            className={`tts-voice-btn ${fySelectedToken === v.token ? "active" : ""}`}
+                            onClick={() => setFySelectedToken(v.token)}
+                          >
+                            <strong style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {v.title}
+                            </strong>
+                            <span>
+                              {v.language} • por {v.creator}
+                            </span>
+                            <span style={{ color: "#c4b5fd" }}>
+                              ★ {v.positiveRatings} votos
+                            </span>
+                          </button>
                         ))}
-                    </select>
+                      </div>
+                    )}
                   </div>
-
-                  <div className="studio-fader">
-                    <div className="studio-fader-head">
-                      <span>Velocidad</span>
-                      <span>
-                        {ttsRate > 0 ? "+" : ""}
-                        {ttsRate}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-40}
-                      max={80}
-                      step={5}
-                      value={ttsRate}
-                      onChange={(e) => setTtsRate(parseInt(e.target.value, 10))}
-                    />
-                  </div>
-
-                  <div className="studio-fader">
-                    <div className="studio-fader-head">
-                      <span>Tono Neural</span>
-                      <span>
-                        {ttsPitch > 0 ? "+" : ""}
-                        {ttsPitch} Hz
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-40}
-                      max={40}
-                      step={2}
-                      value={ttsPitch}
-                      onChange={(e) => setTtsPitch(parseInt(e.target.value, 10))}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={ttsBusy || !ttsText.trim()}
-                    onClick={() => void handleSpeakTts(false)}
-                  >
-                    <IconSend size={15} />
-                    {ttsBusy ? "Generando voz IA..." : "Hablar ahora"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={ttsBusy || !ttsText.trim()}
-                    onClick={() => void handleSpeakTts(true)}
-                  >
-                    <IconPlus size={15} />
-                    Hablar y guardar en Soundboard
-                  </button>
-                  <span style={{ fontSize: 11.5, color: "var(--text-dim)", marginLeft: "auto" }}>
-                    {ttsText.length}/600 • Ctrl+Enter
-                  </span>
-                </div>
-
-                {ttsInfo && <div className="vh-banner info">{ttsInfo}</div>}
+                )}
               </div>
-
-              <div className="vh-panel">
-                <div className="vh-panel-head">
-                  <div>
-                    <h2>Voces Hispanas IA ({ttsVoices.length})</h2>
-                    <p>Perú, México, España, Argentina, Colombia, Chile, Latino US u Offline.</p>
-                  </div>
-                </div>
-                <div className="tts-voice-list">
-                  {ttsVoices.map((v) => (
-                    <button
-                      key={v.id}
-                      type="button"
-                      className={`tts-voice-btn ${ttsVoiceId === v.id ? "active" : ""}`}
-                      onClick={() => setTtsVoiceId(v.id)}
-                    >
-                      <strong>{v.name}</strong>
-                      <span>
-                        {v.gender} • {v.style}
-                      </span>
-                      <span style={{ color: "#c4b5fd" }}>{v.engine}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+            </>
           )}
 
           {/* ==================== TAB: GRABADORA DE VOZ ==================== */}

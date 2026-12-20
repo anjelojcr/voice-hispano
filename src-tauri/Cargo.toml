@@ -1,6 +1,6 @@
 [package]
 name = "voice-hispano"
-version = "0.4.0"
+version = "0.5.0"
 description = "VoiceHispano: modulador de voz en tiempo real, Texto a Voz IA en español, Superposición HUD, Atajos globales, Rueda rápida y Soundboard"
 authors = ["anjelojcr"]
 edition = "2021"
@@ -26,6 +26,8 @@ ringbuf = "0.4"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "ogg", "flac", "pcm", "vorbis"] }
 msedge-tts = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ureq = { version = "3", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
 # Optional ONNX Runtime backend for real-time AI voice conversion (RVC/LLVC/StreamVC .onnx models).
 # Enable with: cargo build --features ai-onnx
 ort = { version = "2.0.0-rc.9", optional = true, features = ["directml"] }

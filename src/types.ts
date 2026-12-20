@@ -73,6 +73,22 @@ export interface TtsSpeakResult {
   savedSound: SoundItem | null;
 }
 
+export interface FakeYouVoice {
+  token: string;
+  title: string;
+  language: string;
+  langPrimary: string;
+  creator: string;
+  positiveRatings: number;
+  totalRatings: number;
+  featured: boolean;
+}
+
+export interface FakeYouSessionInfo {
+  loggedIn: boolean;
+  username: string | null;
+}
+
 export interface OverlayConfig {
   enabled: boolean;
   position: "top-left" | "top-right" | "bottom-left" | "bottom-right";

@@ -12,8 +12,8 @@ Modulador de voz en tiempo real, **Texto a Voz (TTS) IA en español**, **Soundbo
   - 6 categorías (*Estudio*, *Personajes*, *Terror*, *Sci-Fi*, *Dispositivos* y *Retro & Memes*) impulsadas por una cadena DSP *clean-room* sin allocaciones: Doble Pitch / Sub-Octava, Chorus / Vibrato LFO, Eco / Delay, Bitcrusher 8-Bit, Filtro Subacuático, Radio, Ring Modulator, Overdrive y Reverb de Schroeder.
 - **Superposición nativa (Overlay HUD), Atajos globales y Rueda rápida:**
   - Ventana flotante transparente siempre encima (posicionable en las 4 esquinas y *click-through*), **10 atajos globales** (`Ctrl+Shift+M/B/H/O/R/S` y `1..4` para favoritas) y selector radial rápido sobre Zoom, Discord, Meet o juegos.
-- **Texto a Voz (TTS) IA en Español directo al micrófono virtual:**
-  - 15 voces neuronales hispanas (Perú, México, España, Argentina, Colombia, Chile, EE.UU. Latino y Multilingüe) + fallback offline Windows SAPI, con velocidad, tono, efectos de personaje encima y guardado en 1 clic al Soundboard.
+- **Texto a Voz (TTS) IA en Español + Conector FakeYou Comunidad (3,700+ voces):**
+  - 15 voces neuronales hispanas instantáneas (Perú, México, España, Argentina, Colombia, Chile, EE.UU. Latino y Multilingüe) + fallback offline Windows SAPI + **catálogo integrado de FakeYou.com** con buscador en vivo, filtro en español (360+ voces comunitarias), inicio de sesión opcional con tu cuenta FakeYou, efectos DSP encima y guardado en 1 clic al Soundboard.
 - **Grabadora de Voz lock-free (`.wav` PCM 16-bit):**
   - Graba tu voz modificada + Soundboard + TTS con 0 cortes (`Ctrl+Shift+G`), guarda en `Documentos\VoiceHispano\Grabaciones`, reproduce directo a llamadas o envía en 1 clic al Soundboard.
 - **Soundboard Instantáneo:**

@@ -150,6 +150,26 @@ pub struct TtsSpeakResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FakeYouVoice {
+    pub token: String,
+    pub title: String,
+    pub language: String,
+    pub lang_primary: String,
+    pub creator: String,
+    pub positive_ratings: u64,
+    pub total_ratings: u64,
+    pub featured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FakeYouSessionInfo {
+    pub logged_in: bool,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OverlayConfig {
     pub enabled: bool,
     /// "top-left" | "top-right" | "bottom-left" | "bottom-right"
