@@ -11,6 +11,8 @@ export default function OverlayHud() {
     inputPeak: 0,
     outputPeak: 0,
     gateOpen: false,
+    recording: false,
+    recordingSec: 0,
   });
 
   useEffect(() => {
@@ -47,12 +49,17 @@ export default function OverlayHud() {
   const running = status?.running ?? false;
   const muted = status?.micMuted ?? false;
   const bypassed = status ? !status.dspParams.enabled : false;
+  const recording = meter.recording || (status?.recording ?? false);
+  const recSec = meter.recording ? meter.recordingSec : (status?.recordingSec ?? 0);
+  const recLabel = `${String(Math.floor(recSec / 60)).padStart(2, "0")}:${String(
+    Math.floor(recSec % 60),
+  ).padStart(2, "0")}`;
 
   return (
     <div className="overlay-hud-pill" style={{ ["--hud-accent" as string]: accent }}>
       <div className="hud-brand">
         <BrandMark size={24} />
-        <span className={`hud-live-dot ${running ? (muted ? "muted" : "on") : ""}`} />
+        <span className={`hud-live-dot ${recording ? "rec" : running ? (muted ? "muted" : "on") : ""}`} />
       </div>
 
       <div className="hud-icon" style={{ color: accent, borderColor: `${accent}66` }}>
@@ -62,13 +69,15 @@ export default function OverlayHud() {
       <div className="hud-copy">
         <strong>{active?.name ?? (status?.activePresetId === "custom" ? "VoiceLab" : "VoiceHispano")}</strong>
         <span>
-          {!running
-            ? "Detenido"
-            : muted
-              ? "Micrófono silenciado"
-              : bypassed
-                ? "Bypass (Voz limpia)"
-                : "En vivo"}
+          {recording
+            ? `REC ${recLabel}`
+            : !running
+              ? "Detenido"
+              : muted
+                ? "Micrófono silenciado"
+                : bypassed
+                  ? "Bypass (Voz limpia)"
+                  : "En vivo"}
         </span>
       </div>
 

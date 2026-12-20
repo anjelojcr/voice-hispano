@@ -1,8 +1,11 @@
 use crate::audio::dsp::{soft_limit, AtomicDspParams, DspChain};
+use crate::audio::recorder::{
+    delete_recording_in_dir, resolve_recordings_dir, scan_recordings, write_pcm16_wav,
+};
 use crate::audio::soundboard::{decode_audio_file, SoundCommand, SoundboardMixer};
 use crate::models::{
     builtin_presets, AudioDeviceInfo, AudioDevicesResponse, AudioMeterEvent, DspParams,
-    EngineStatus, SoundItem,
+    EngineStatus, RecordingItem, SoundItem, StopRecordingResult,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
@@ -13,10 +16,12 @@ use ringbuf::{
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_RECORDING_SAMPLES: usize = 48_000 * 60 * 30; // 30 min safety cap (~345 MB max)
 
 struct SharedAudioState {
     dsp: AtomicDspParams,
@@ -27,6 +32,9 @@ struct SharedAudioState {
     input_peak: AtomicU32,
     output_peak: AtomicU32,
     gate_open: AtomicBool,
+    recording: AtomicBool,
+    recorded_samples: AtomicU64,
+    sample_rate: AtomicU32,
 }
 
 impl SharedAudioState {
@@ -40,7 +48,15 @@ impl SharedAudioState {
             input_peak: AtomicU32::new(0.0_f32.to_bits()),
             output_peak: AtomicU32::new(0.0_f32.to_bits()),
             gate_open: AtomicBool::new(true),
+            recording: AtomicBool::new(false),
+            recorded_samples: AtomicU64::new(0),
+            sample_rate: AtomicU32::new(48_000),
         }
+    }
+
+    fn recording_sec(&self) -> f32 {
+        let sr = self.sample_rate.load(Ordering::Relaxed).max(1) as f32;
+        self.recorded_samples.load(Ordering::Relaxed) as f32 / sr
     }
 }
 
@@ -48,9 +64,16 @@ struct RunningStreams {
     _input: Stream,
     _primary_out: Stream,
     _secondary_monitor: Option<Stream>,
+    rec_alive: Arc<AtomicBool>,
     sound_tx: HeapProd<SoundCommand>,
     sample_rate: u32,
     warning: Option<String>,
+}
+
+impl Drop for RunningStreams {
+    fn drop(&mut self) {
+        self.rec_alive.store(false, Ordering::Relaxed);
+    }
 }
 
 enum EngineCmd {
@@ -80,6 +103,7 @@ struct SoundEntry {
 pub struct AudioEngineHandle {
     cmd_tx: Mutex<mpsc::Sender<EngineCmd>>,
     shared: Arc<SharedAudioState>,
+    recorded_pcm: Arc<Mutex<Vec<f32>>>,
     meta: Mutex<EngineMeta>,
     sounds: Mutex<HashMap<String, SoundEntry>>,
     next_sound_id: AtomicU32,
@@ -99,8 +123,10 @@ struct EngineMeta {
 impl AudioEngineHandle {
     pub fn new() -> Self {
         let shared = Arc::new(SharedAudioState::new());
+        let recorded_pcm = Arc::new(Mutex::new(Vec::<f32>::new()));
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
         let worker_shared = Arc::clone(&shared);
+        let worker_pcm = Arc::clone(&recorded_pcm);
 
         // Pin all CPAL/WASAPI stream objects to this single controller thread.
         thread::spawn(move || {
@@ -119,9 +145,11 @@ impl AudioEngineHandle {
                             virtual_out_name.as_deref(),
                             monitor_name.as_deref(),
                             Arc::clone(&worker_shared),
+                            Arc::clone(&worker_pcm),
                         ) {
                             Ok(streams) => {
                                 let sr = streams.sample_rate;
+                                worker_shared.sample_rate.store(sr, Ordering::Relaxed);
                                 let warn = streams.warning.clone();
                                 active = Some(streams);
                                 let _ = reply.send(Ok((sr, warn)));
@@ -132,6 +160,7 @@ impl AudioEngineHandle {
                         }
                     }
                     EngineCmd::Stop { reply } => {
+                        worker_shared.recording.store(false, Ordering::Relaxed);
                         active = None;
                         worker_shared
                             .input_peak
@@ -160,6 +189,7 @@ impl AudioEngineHandle {
         Self {
             cmd_tx: Mutex::new(cmd_tx),
             shared,
+            recorded_pcm,
             meta: Mutex::new(EngineMeta {
                 running: false,
                 input_device: None,
@@ -430,11 +460,117 @@ impl AudioEngineHandle {
         }
     }
 
+    pub fn start_recording(&self) -> Result<EngineStatus, String> {
+        if !self.meta.lock().unwrap().running {
+            return Err("Inicia primero el motor de audio («Iniciar Audio») antes de grabar.".into());
+        }
+        self.recorded_pcm.lock().unwrap().clear();
+        self.shared.recorded_samples.store(0, Ordering::Relaxed);
+        self.shared.recording.store(true, Ordering::Relaxed);
+        Ok(self.status())
+    }
+
+    pub fn stop_recording(
+        &self,
+        save_to_soundboard: bool,
+        custom_name: Option<String>,
+    ) -> Result<StopRecordingResult, String> {
+        if !self.shared.recording.swap(false, Ordering::Relaxed) {
+            return Err("No hay ninguna grabación activa.".into());
+        }
+        // Let the background ring-buffer drainer flush the trailing ~25 ms of audio.
+        thread::sleep(Duration::from_millis(45));
+
+        let samples = {
+            let mut buf = self.recorded_pcm.lock().unwrap();
+            std::mem::take(&mut *buf)
+        };
+        self.shared.recorded_samples.store(0, Ordering::Relaxed);
+        if samples.is_empty() {
+            return Err("No se capturó audio durante la grabación.".into());
+        }
+
+        let (sr, preset_id) = {
+            let m = self.meta.lock().unwrap();
+            (m.sample_rate.max(8_000), m.active_preset_id.clone())
+        };
+        let duration_sec = samples.len() as f32 / sr as f32;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let safe_base: String = custom_name
+            .unwrap_or_else(|| format!("voz_{}_{}", preset_id, now_ms / 1000))
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = safe_base.trim();
+        let stem = if trimmed.is_empty() {
+            format!("grabacion_{}", now_ms / 1000)
+        } else {
+            trimmed.to_string()
+        };
+
+        let dir = resolve_recordings_dir();
+        let path = dir.join(format!("{stem}.wav"));
+        write_pcm16_wav(&path, &samples, sr)?;
+        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let path_str = path.to_string_lossy().to_string();
+
+        let saved_sound = if save_to_soundboard {
+            Some(self.insert_sound_samples(
+                format!("REC: {stem}"),
+                path_str.clone(),
+                samples,
+                duration_sec,
+            ))
+        } else {
+            None
+        };
+
+        let recording = RecordingItem {
+            id: path_str.clone(),
+            name: stem,
+            path: path_str,
+            duration_sec,
+            sample_rate: sr,
+            size_bytes,
+            created_ms: now_ms,
+        };
+
+        Ok(StopRecordingResult {
+            recording,
+            saved_sound,
+        })
+    }
+
+    pub fn list_recordings(&self) -> Vec<RecordingItem> {
+        scan_recordings(&resolve_recordings_dir())
+    }
+
+    pub fn play_recording(&self, path_str: &str, fallback_output: Option<String>) -> Result<(), String> {
+        let sr = self.current_sample_rate();
+        let (samples, _) = decode_audio_file(Path::new(path_str), sr)?;
+        self.play_samples(Arc::new(samples), 1.0, fallback_output)
+    }
+
+    pub fn delete_recording(&self, path_str: &str) -> Result<(), String> {
+        delete_recording_in_dir(&resolve_recordings_dir(), Path::new(path_str))
+    }
+
     pub fn meter_snapshot(&self) -> AudioMeterEvent {
         AudioMeterEvent {
             input_peak: f32::from_bits(self.shared.input_peak.load(Ordering::Relaxed)),
             output_peak: f32::from_bits(self.shared.output_peak.load(Ordering::Relaxed)),
             gate_open: self.shared.gate_open.load(Ordering::Relaxed),
+            recording: self.shared.recording.load(Ordering::Relaxed),
+            recording_sec: self.shared.recording_sec(),
         }
     }
 
@@ -455,6 +591,8 @@ impl AudioEngineHandle {
             active_ai_model: m.active_ai_model.clone(),
             ai_backend_compiled: cfg!(feature = "ai-onnx"),
             warning: m.warning.clone(),
+            recording: self.shared.recording.load(Ordering::Relaxed),
+            recording_sec: self.shared.recording_sec(),
         }
     }
 }
@@ -657,6 +795,7 @@ fn start_streams(
     virtual_out_name: Option<&str>,
     monitor_name: Option<&str>,
     shared: Arc<SharedAudioState>,
+    recorded_pcm: Arc<Mutex<Vec<f32>>>,
 ) -> Result<RunningStreams, String> {
     let in_dev = find_input_device(input_name)?;
 
@@ -715,11 +854,48 @@ fn start_streams(
     let (mon_tx, mut mon_rx) = HeapRb::<f32>::new(cap_samples).split();
     let (sound_tx, sound_mixer) = SoundboardMixer::pair();
 
+    let spawn_rec_drainer = |sr: u32,
+                             shared_ref: Arc<SharedAudioState>,
+                             pcm_ref: Arc<Mutex<Vec<f32>>>|
+     -> (HeapProd<f32>, Arc<AtomicBool>) {
+        let (rtx, mut rrx) = HeapRb::<f32>::new((sr as usize * 2).max(16_384)).split();
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive_bg = Arc::clone(&alive);
+        thread::spawn(move || {
+            let mut chunk = Vec::<f32>::with_capacity(4096);
+            while alive_bg.load(Ordering::Relaxed) {
+                chunk.clear();
+                while let Some(s) = rrx.try_pop() {
+                    chunk.push(s);
+                    if chunk.len() >= 4096 {
+                        break;
+                    }
+                }
+                if !chunk.is_empty() {
+                    if let Ok(mut guard) = pcm_ref.lock() {
+                        if guard.len() + chunk.len() <= MAX_RECORDING_SAMPLES {
+                            guard.extend_from_slice(&chunk);
+                            shared_ref
+                                .recorded_samples
+                                .store(guard.len() as u64, Ordering::Relaxed);
+                        } else {
+                            shared_ref.recording.store(false, Ordering::Relaxed);
+                        }
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        (rtx, alive)
+    };
+
     // Build Primary Render Stream (if virtual cable rejects build_output_stream e.g. Voicemod closed, fall back to Monitor!).
     let make_processor = |sr: u32,
                           shared_ref: Arc<SharedAudioState>,
                           mut rx: ringbuf::HeapCons<f32>,
                           mut mtx: Option<ringbuf::HeapProd<f32>>,
+                          mut rec_q: ringbuf::HeapProd<f32>,
                           mut s_mixer: SoundboardMixer,
                           direct_monitor_only: bool| {
         let mut dsp = DspChain::new(sr);
@@ -752,6 +928,10 @@ fn start_streams(
                 .output_peak
                 .store(peak.to_bits(), Ordering::Relaxed);
 
+            if shared_ref.recording.load(Ordering::Relaxed) {
+                let _ = rec_q.try_push(mixed);
+            }
+
             if let Some(mon_q) = mtx.as_mut() {
                 if shared_ref.hear_myself.load(Ordering::Relaxed) {
                     let _ = mon_q.try_push(mixed);
@@ -768,11 +948,13 @@ fn start_streams(
     };
 
     let has_secondary = secondary_dev.is_some();
+    let (rec_tx, rec_alive) = spawn_rec_drainer(out_sr, Arc::clone(&shared), Arc::clone(&recorded_pcm));
     let proc_fn = make_processor(
         out_sr,
         Arc::clone(&shared),
         mic_rx,
         if has_secondary { Some(mon_tx) } else { None },
+        rec_tx,
         sound_mixer,
         primary_is_monitor_only,
     );
@@ -835,14 +1017,18 @@ fn start_streams(
                 .map_err(|e| format!("Config de monitor inválida: {e}"))?;
             out_sr = msup.sample_rate();
 
+            rec_alive.store(false, Ordering::Relaxed);
             let (new_mic_tx, new_mic_rx) = HeapRb::<f32>::new(cap_samples).split();
             let (new_sound_tx, new_sound_mixer) = SoundboardMixer::pair();
+            let (fb_rec_tx, fb_rec_alive) =
+                spawn_rec_drainer(out_sr, Arc::clone(&shared), Arc::clone(&recorded_pcm));
             mic_tx = new_mic_tx;
             let fb_proc = make_processor(
                 out_sr,
                 Arc::clone(&shared),
                 new_mic_rx,
                 None,
+                fb_rec_tx,
                 new_sound_mixer,
                 true,
             );
@@ -875,6 +1061,7 @@ fn start_streams(
                 _input: input_stream,
                 _primary_out: mstream,
                 _secondary_monitor: None,
+                rec_alive: fb_rec_alive,
                 sound_tx: new_sound_tx,
                 sample_rate: out_sr,
                 warning,
@@ -904,6 +1091,7 @@ fn start_streams(
         _input: input_stream,
         _primary_out: primary_stream,
         _secondary_monitor: secondary_stream,
+        rec_alive,
         sound_tx,
         sample_rate: out_sr,
         warning,

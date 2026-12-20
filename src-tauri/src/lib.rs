@@ -2,11 +2,12 @@ mod audio;
 mod models;
 
 use audio::engine::AudioEngineHandle;
+use audio::recorder::resolve_recordings_dir;
 use audio::tts::{curated_tts_voices, synthesize_tts};
 use models::{
     builtin_presets, resolve_models_dir, scan_ai_models, AiModelInfo, AudioDevicesResponse,
-    DspParams, EngineStatus, OverlayConfig, ShortcutInfo, SoundItem, TtsSpeakResult, TtsVoiceInfo,
-    VoicePreset,
+    DspParams, EngineStatus, OverlayConfig, RecordingItem, ShortcutInfo, SoundItem,
+    StopRecordingResult, TtsSpeakResult, TtsVoiceInfo, VoicePreset,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -285,6 +286,64 @@ fn set_favorite_presets(state: State<'_, AppState>, ids: Vec<String>) {
     *state.favorite_presets.lock().unwrap() = ids;
 }
 
+#[tauri::command]
+fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<EngineStatus, String> {
+    let st = state.engine.start_recording()?;
+    broadcast_status(&app, &st);
+    Ok(st)
+}
+
+#[tauri::command]
+fn stop_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    save_to_soundboard: bool,
+    custom_name: Option<String>,
+) -> Result<StopRecordingResult, String> {
+    let res = state.engine.stop_recording(save_to_soundboard, custom_name)?;
+    let st = state.engine.status();
+    broadcast_status(&app, &st);
+    let _ = app.emit("recording-saved", &res);
+    Ok(res)
+}
+
+#[tauri::command]
+fn list_recordings(state: State<'_, AppState>) -> Vec<RecordingItem> {
+    state.engine.list_recordings()
+}
+
+#[tauri::command]
+fn play_recording(
+    state: State<'_, AppState>,
+    path: String,
+    fallback_output: Option<String>,
+) -> Result<(), String> {
+    state.engine.play_recording(&path, fallback_output)
+}
+
+#[tauri::command]
+fn delete_recording(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    state.engine.delete_recording(&path)
+}
+
+#[tauri::command]
+fn get_recordings_dir() -> String {
+    resolve_recordings_dir().to_string_lossy().to_string()
+}
+
+#[tauri::command]
+fn open_recordings_folder() -> Result<(), String> {
+    let dir = resolve_recordings_dir();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir la carpeta: {e}"))?;
+    }
+    Ok(())
+}
+
 fn register_default_shortcuts(app: &AppHandle) -> Vec<ShortcutInfo> {
     let defs: Vec<(&str, &str, &str, &str, Shortcut)> = vec![
         (
@@ -328,6 +387,13 @@ fn register_default_shortcuts(app: &AppHandle) -> Vec<ShortcutInfo> {
             "Ctrl + Shift + S",
             "Detiene al instante cualquier audio del Soundboard o Texto a Voz.",
             Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS),
+        ),
+        (
+            "record",
+            "Iniciar / Detener Grabación (.WAV)",
+            "Ctrl + Shift + G",
+            "Graba tu voz modificada en WAV desde cualquier llamada o juego.",
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyG),
         ),
         (
             "fav_1",
@@ -406,6 +472,16 @@ fn handle_global_shortcut(app: &AppHandle, shortcut: &Shortcut) {
         let _ = app.emit("toggle-wheel", ());
     } else if *shortcut == Shortcut::new(cs, Code::KeyS) {
         state.engine.stop_all_sounds();
+    } else if *shortcut == Shortcut::new(cs, Code::KeyG) {
+        if state.engine.status().recording {
+            if let Ok(res) = state.engine.stop_recording(false, None) {
+                let st = state.engine.status();
+                broadcast_status(app, &st);
+                let _ = app.emit("recording-saved", &res);
+            }
+        } else if let Ok(st) = state.engine.start_recording() {
+            broadcast_status(app, &st);
+        }
     } else {
         let idx = if *shortcut == Shortcut::new(cs, Code::Digit1) {
             Some(0)
@@ -495,7 +571,14 @@ pub fn run() {
             get_overlay_config,
             set_overlay_config,
             get_shortcuts,
-            set_favorite_presets
+            set_favorite_presets,
+            start_recording,
+            stop_recording,
+            list_recordings,
+            play_recording,
+            delete_recording,
+            get_recordings_dir,
+            open_recordings_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running VoiceHispano Tauri application");

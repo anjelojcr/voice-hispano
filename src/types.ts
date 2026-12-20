@@ -87,6 +87,21 @@ export interface ShortcutInfo {
   registered: boolean;
 }
 
+export interface RecordingItem {
+  id: string;
+  name: string;
+  path: string;
+  durationSec: number;
+  sampleRate: number;
+  sizeBytes: number;
+  createdMs: number;
+}
+
+export interface StopRecordingResult {
+  recording: RecordingItem;
+  savedSound: SoundItem | null;
+}
+
 export interface EngineStatus {
   running: boolean;
   inputDevice: string | null;
@@ -102,10 +117,14 @@ export interface EngineStatus {
   activeAiModel: string | null;
   aiBackendCompiled: boolean;
   warning: string | null;
+  recording: boolean;
+  recordingSec: number;
 }
 
 export interface AudioMeterEvent {
   inputPeak: number;
   outputPeak: number;
   gateOpen: boolean;
+  recording: boolean;
+  recordingSec: number;
 }

@@ -12,6 +12,7 @@ import {
   IconDownload,
   IconEar,
   IconFlask,
+  IconFolder,
   IconHeadphones,
   IconKeyboard,
   IconMessage,
@@ -21,6 +22,7 @@ import {
   IconPlay,
   IconPlus,
   IconPower,
+  IconRecord,
   IconRefresh,
   IconReset,
   IconSearch,
@@ -43,17 +45,19 @@ import type {
   DspParams,
   EngineStatus,
   OverlayConfig,
+  RecordingItem,
   ShortcutInfo,
   SoundItem,
+  StopRecordingResult,
   TtsSpeakResult,
   TtsVoiceInfo,
   VoicePreset,
 } from "./types";
 
-type MainTab = "voices" | "tts" | "soundboard" | "lab" | "ai" | "settings";
+type MainTab = "voices" | "tts" | "recorder" | "soundboard" | "lab" | "ai" | "settings";
 type SettingsSubTab = "audio" | "overlay" | "shortcuts" | "apps" | "updates";
 
-const APP_VERSION = "0.3.0";
+const APP_VERSION = "0.3.1";
 const FAVORITES_KEY = "voicehispano_favs_v1";
 
 const DEFAULT_DSP: DspParams = {
@@ -130,6 +134,13 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatTimer(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const tenths = Math.floor((sec % 1) * 10);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${tenths}`;
+}
+
 function Switch({
   checked,
   label,
@@ -172,6 +183,11 @@ export default function App() {
   const [aiModels, setAiModels] = useState<AiModelInfo[]>([]);
   const [ttsVoices, setTtsVoices] = useState<TtsVoiceInfo[]>([]);
   const [shortcuts, setShortcuts] = useState<ShortcutInfo[]>([]);
+  const [recordings, setRecordings] = useState<RecordingItem[]>([]);
+  const [recordingsDir, setRecordingsDir] = useState("");
+  const [recName, setRecName] = useState("");
+  const [recAutoSoundboard, setRecAutoSoundboard] = useState(false);
+  const [recNotice, setRecNotice] = useState<string | null>(null);
   const [overlayCfg, setOverlayCfg] = useState<OverlayConfig>({
     enabled: false,
     position: "top-left",
@@ -197,6 +213,8 @@ export default function App() {
     inputPeak: 0,
     outputPeak: 0,
     gateOpen: false,
+    recording: false,
+    recordingSec: 0,
   });
   const [status, setStatus] = useState<EngineStatus>({
     running: false,
@@ -213,6 +231,8 @@ export default function App() {
     activeAiModel: null,
     aiBackendCompiled: false,
     warning: null,
+    recording: false,
+    recordingSec: 0,
   });
   const [error, setError] = useState<string | null>(null);
 
@@ -273,6 +293,15 @@ export default function App() {
     }
   };
 
+  const refreshRecordings = async () => {
+    if (!inTauri) return;
+    try {
+      setRecordings(await invoke<RecordingItem[]>("list_recordings"));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const checkForUpdates = async (silent = false) => {
     if (!inTauri) {
       if (!silent) setUpdateMsg("Las actualizaciones automáticas funcionan en la app instalada de escritorio.");
@@ -316,13 +345,15 @@ export default function App() {
     if (!inTauri) return;
     void (async () => {
       try {
-        const [p, s, st, voices, ov, sc] = await Promise.all([
+        const [p, s, st, voices, ov, sc, recs, rdir] = await Promise.all([
           invoke<VoicePreset[]>("get_presets"),
           invoke<SoundItem[]>("list_sounds"),
           invoke<EngineStatus>("get_engine_status"),
           invoke<TtsVoiceInfo[]>("list_tts_voices"),
           invoke<OverlayConfig>("get_overlay_config"),
           invoke<ShortcutInfo[]>("get_shortcuts"),
+          invoke<RecordingItem[]>("list_recordings"),
+          invoke<string>("get_recordings_dir"),
         ]);
         setPresets(p);
         setSounds(s);
@@ -330,6 +361,8 @@ export default function App() {
         setTtsVoices(voices);
         setOverlayCfg(ov);
         setShortcuts(sc);
+        setRecordings(recs);
+        setRecordingsDir(rdir);
         await refreshDevices();
         await refreshAiModels();
         void checkForUpdates(true);
@@ -349,6 +382,17 @@ export default function App() {
       cleanups.push(fn),
     );
     void listen("toggle-wheel", () => setWheelOpen((w) => !w)).then((fn) => cleanups.push(fn));
+    void listen<StopRecordingResult>("recording-saved", (ev) => {
+      void refreshRecordings();
+      if (ev.payload.savedSound) {
+        setSounds((prev) =>
+          prev.some((x) => x.id === ev.payload.savedSound!.id)
+            ? prev
+            : [...prev, ev.payload.savedSound!],
+        );
+      }
+      setRecNotice(`Grabación guardada: ${ev.payload.recording.name}.wav (${ev.payload.recording.durationSec.toFixed(1)} s)`);
+    }).then((fn) => cleanups.push(fn));
 
     return () => {
       cleanups.forEach((fn) => fn());
@@ -558,6 +602,76 @@ export default function App() {
     }
   };
 
+  const handleToggleRecording = async () => {
+    if (!inTauri) return;
+    setError(null);
+    setRecNotice(null);
+    try {
+      if (status.recording || meter.recording) {
+        const res = await invoke<StopRecordingResult>("stop_recording", {
+          saveToSoundboard: recAutoSoundboard,
+          customName: recName.trim() || null,
+        });
+        setRecName("");
+        setRecNotice(
+          `Guardado: ${res.recording.name}.wav (${res.recording.durationSec.toFixed(1)} s)${
+            res.savedSound ? " • Agregado al Soundboard" : ""
+          }`,
+        );
+        await refreshRecordings();
+      } else {
+        setStatus(await invoke<EngineStatus>("start_recording"));
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handlePlayRecording = async (path: string) => {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      await invoke("play_recording", {
+        path,
+        fallbackOutput: selectedMonitor || selectedVirtualOut || null,
+      });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleRecordingToSoundboard = async (path: string) => {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      const added = await invoke<SoundItem>("add_sound", { path });
+      setSounds((prev) => [...prev, added]);
+      setRecNotice(`"${added.name}" agregado como pad en Soundboard.`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleDeleteRecording = async (path: string) => {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      await invoke("delete_recording", { path });
+      setRecordings((prev) => prev.filter((r) => r.path !== path));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleOpenRecordingsFolder = async () => {
+    if (!inTauri) return;
+    try {
+      await invoke("open_recordings_folder");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -643,6 +757,14 @@ export default function App() {
           >
             <IconMessage size={15} />
             Texto a Voz IA
+          </button>
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "recorder" ? "active" : ""}`}
+            onClick={() => setTab("recorder")}
+          >
+            <IconRecord size={15} />
+            Grabadora
           </button>
           <button
             type="button"
@@ -1099,6 +1221,148 @@ export default function App() {
                   ))}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* ==================== TAB: GRABADORA DE VOZ ==================== */}
+          {tab === "recorder" && (
+            <div className="vh-panel">
+              <div className="vh-panel-head">
+                <div>
+                  <h2>Grabadora de Voz con Efectos (.WAV Estudio)</h2>
+                  <p>
+                    Graba tu voz transformada + Soundboard + Texto a Voz IA en archivos <code>.wav</code> listos para WhatsApp, Discord o edición.
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void handleOpenRecordingsFolder()}
+                  >
+                    <IconFolder size={14} />
+                    Abrir carpeta
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void refreshRecordings()}
+                  >
+                    <IconRefresh size={14} />
+                    Actualizar
+                  </button>
+                </div>
+              </div>
+
+              <div className="rec-hero-box">
+                <div>
+                  <span style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 700, textTransform: "uppercase" }}>
+                    {status.recording || meter.recording
+                      ? `GRABANDO EN VIVO • ${activePreset.name}`
+                      : status.running
+                        ? `LISTO PARA GRABAR • ${activePreset.name}`
+                        : "INICIA EL MOTOR DE AUDIO ARRIBA PARA GRABAR"}
+                  </span>
+                  <div className={`rec-timer ${status.recording || meter.recording ? "live" : ""}`}>
+                    {formatTimer(meter.recording ? meter.recordingSec : status.recordingSec)}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    className="rec-input"
+                    placeholder="Nombre del clip (opcional)"
+                    value={recName}
+                    disabled={status.recording || meter.recording}
+                    onChange={(e) => setRecName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className={`btn-record ${status.recording || meter.recording ? "live" : ""}`}
+                    onClick={() => void handleToggleRecording()}
+                  >
+                    {status.recording || meter.recording ? (
+                      <>
+                        <IconStop size={14} />
+                        Detener y guardar .WAV
+                      </>
+                    ) : (
+                      <>
+                        <IconRecord size={15} />
+                        Grabar ahora
+                      </>
+                    )}
+                  </button>
+                  <span className="kbd-badge">Ctrl + Shift + G</span>
+                </div>
+              </div>
+
+              <div className="setting-row" style={{ paddingTop: 4 }}>
+                <div>
+                  <strong>Agregar automáticamente al Soundboard al detener</strong>
+                  <span>
+                    Carpeta de guardado: <code>{recordingsDir || "Documentos\\VoiceHispano\\Grabaciones"}</code>
+                  </span>
+                </div>
+                <Switch
+                  checked={recAutoSoundboard}
+                  label="Agregar grabación al Soundboard automáticamente"
+                  onChange={() => setRecAutoSoundboard((v) => !v)}
+                />
+              </div>
+
+              {recNotice && <div className="vh-banner info">{recNotice}</div>}
+
+              {recordings.length === 0 ? (
+                <div className="empty-box">
+                  <IconRecord size={28} />
+                  <strong>Aún no tienes grabaciones guardadas</strong>
+                  <span>Enciende «Iniciar Audio» y pulsa «Grabar ahora» (o Ctrl + Shift + G).</span>
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {recordings.map((r) => (
+                    <div key={r.id} className="rec-row">
+                      <div className="rec-meta">
+                        <strong title={r.path}>{r.name}.wav</strong>
+                        <span>
+                          {r.durationSec.toFixed(1)} s • {(r.sampleRate / 1000).toFixed(0)} kHz •{" "}
+                          {formatBytes(r.sizeBytes)}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => void handlePlayRecording(r.path)}
+                          title="Reproducir en tu monitor y micrófono virtual"
+                        >
+                          <IconPlay size={14} />
+                          Reproducir
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => void handleRecordingToSoundboard(r.path)}
+                          title="Enviar como botón al Soundboard"
+                        >
+                          <IconPlus size={14} />
+                          Soundboard
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary danger"
+                          aria-label={`Eliminar ${r.name}`}
+                          onClick={() => void handleDeleteRecording(r.path)}
+                        >
+                          <IconTrash size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1992,6 +2256,19 @@ export default function App() {
               aria-label="Alternar superposición"
             >
               <IconMonitor size={15} />
+            </button>
+            <button
+              type="button"
+              className={`console-icon-btn ${status.recording || meter.recording ? "rec-active" : ""}`}
+              onClick={() => void handleToggleRecording()}
+              title={
+                status.recording || meter.recording
+                  ? `Detener grabación (${formatTimer(meter.recording ? meter.recordingSec : status.recordingSec)})`
+                  : "Grabar voz en .WAV (Ctrl+Shift+G)"
+              }
+              aria-label="Iniciar o detener grabación de voz"
+            >
+              {status.recording || meter.recording ? <IconStop size={14} /> : <IconRecord size={16} />}
             </button>
             <button
               type="button"

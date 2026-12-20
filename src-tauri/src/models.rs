@@ -179,6 +179,25 @@ pub struct ShortcutInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RecordingItem {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub duration_sec: f32,
+    pub sample_rate: u32,
+    pub size_bytes: u64,
+    pub created_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopRecordingResult {
+    pub recording: RecordingItem,
+    pub saved_sound: Option<SoundItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
     pub running: bool,
     pub input_device: Option<String>,
@@ -194,6 +213,8 @@ pub struct EngineStatus {
     pub active_ai_model: Option<String>,
     pub ai_backend_compiled: bool,
     pub warning: Option<String>,
+    pub recording: bool,
+    pub recording_sec: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +223,8 @@ pub struct AudioMeterEvent {
     pub input_peak: f32,
     pub output_peak: f32,
     pub gate_open: bool,
+    pub recording: bool,
+    pub recording_sec: f32,
 }
 
 fn preset(

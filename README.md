@@ -12,6 +12,8 @@ Modulador de voz en tiempo real, **Texto a Voz (TTS) IA en español**, **Soundbo
   - Ventana flotante transparente siempre encima (posicionable en las 4 esquinas y *click-through*), **10 atajos globales** (`Ctrl+Shift+M/B/H/O/R/S` y `1..4` para favoritas) y selector radial rápido sobre Zoom, Discord, Meet o juegos.
 - **Texto a Voz (TTS) IA en Español directo al micrófono virtual:**
   - 15 voces neuronales hispanas (Perú, México, España, Argentina, Colombia, Chile, EE.UU. Latino y Multilingüe) + fallback offline Windows SAPI, con velocidad, tono, efectos de personaje encima y guardado en 1 clic al Soundboard.
+- **Grabadora de Voz lock-free (`.wav` PCM 16-bit):**
+  - Graba tu voz modificada + Soundboard + TTS con 0 cortes (`Ctrl+Shift+G`), guarda en `Documentos\VoiceHispano\Grabaciones`, reproduce directo a llamadas o envía en 1 clic al Soundboard.
 - **Soundboard Instantáneo:**
   - Decodifica `.mp3`, `.wav`, `.ogg` y `.flac` fuera del hilo de audio con `symphonia` y los mezcla sin bloqueos hacia llamadas y monitor.
 - **Soporte para Modelos de Voz IA locales (`models/*.onnx`):**
