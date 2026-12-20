@@ -6,8 +6,10 @@ Modulador de voz en tiempo real, **Texto a Voz (TTS) IA en español**, **Soundbo
 
 - **Motor WASAPI nativo de baja latencia (`cpal 0.18` + `ringbuf` lock-free):**
   - Captura de micrófono físico, salida hacia cable virtual (`VB-Audio Virtual Cable` / driver virtual) y monitor de auriculares (`Escucharme`) con resampling independiente y respaldo automático en modo Monitor directo para laptop.
-- **10 Voces y Presets DSP en tiempo real + VoiceLab:**
-  - *Voz Limpia*, *Locutor Podcast*, *Caricatura Aguda*, *Voz Aguda / Anime*, *Ardilla / Helio*, *Gigante / Tráiler*, *Demonio / Titán*, *Androide / Cyborg*, *Radio / Táctico* y *Cueva / Estadio*, más 8 controles DSP sin allocaciones en tiempo real.
+- **28 Voces y Presets DSP en tiempo real + VoiceLab Pro (15 parámetros):**
+  - 6 categorías (*Estudio*, *Personajes*, *Terror*, *Sci-Fi*, *Dispositivos* y *Retro & Memes*) impulsadas por una cadena DSP *clean-room* sin allocaciones: Doble Pitch / Sub-Octava, Chorus / Vibrato LFO, Eco / Delay, Bitcrusher 8-Bit, Filtro Subacuático, Radio, Ring Modulator, Overdrive y Reverb de Schroeder.
+- **Superposición nativa (Overlay HUD), Atajos globales y Rueda rápida:**
+  - Ventana flotante transparente siempre encima (posicionable en las 4 esquinas y *click-through*), **10 atajos globales** (`Ctrl+Shift+M/B/H/O/R/S` y `1..4` para favoritas) y selector radial rápido sobre Zoom, Discord, Meet o juegos.
 - **Texto a Voz (TTS) IA en Español directo al micrófono virtual:**
   - 15 voces neuronales hispanas (Perú, México, España, Argentina, Colombia, Chile, EE.UU. Latino y Multilingüe) + fallback offline Windows SAPI, con velocidad, tono, efectos de personaje encima y guardado en 1 clic al Soundboard.
 - **Soundboard Instantáneo:**

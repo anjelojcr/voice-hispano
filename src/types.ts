@@ -22,6 +22,14 @@ export interface DspParams {
   drive: number;
   reverbMix: number;
   gateThresholdDb: number;
+  doublePitchSemitones: number;
+  doublePitchMix: number;
+  chorusMix: number;
+  chorusRateHz: number;
+  echoMix: number;
+  echoMs: number;
+  bitcrush: number;
+  lowpassMix: number;
 }
 
 export interface VoicePreset {
@@ -63,6 +71,20 @@ export interface TtsSpeakResult {
   durationSec: number;
   engineUsed: string;
   savedSound: SoundItem | null;
+}
+
+export interface OverlayConfig {
+  enabled: boolean;
+  position: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  clickThrough: boolean;
+}
+
+export interface ShortcutInfo {
+  id: string;
+  label: string;
+  keys: string;
+  description: string;
+  registered: boolean;
 }
 
 export interface EngineStatus {

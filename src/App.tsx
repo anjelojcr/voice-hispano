@@ -13,9 +13,11 @@ import {
   IconEar,
   IconFlask,
   IconHeadphones,
+  IconKeyboard,
   IconMessage,
   IconMic,
   IconMicOff,
+  IconMonitor,
   IconPlay,
   IconPlus,
   IconPower,
@@ -24,21 +26,24 @@ import {
   IconSearch,
   IconSend,
   IconSettings,
-  IconSliders,
   IconSparkles,
   IconStar,
   IconStop,
   IconTrash,
   IconVideo,
   IconVolume,
+  IconWheel,
   IconZap,
 } from "./icons";
+import VoiceWheel from "./VoiceWheel";
 import type {
   AiModelInfo,
   AudioDevicesResponse,
   AudioMeterEvent,
   DspParams,
   EngineStatus,
+  OverlayConfig,
+  ShortcutInfo,
   SoundItem,
   TtsSpeakResult,
   TtsVoiceInfo,
@@ -46,9 +51,9 @@ import type {
 } from "./types";
 
 type MainTab = "voices" | "tts" | "soundboard" | "lab" | "ai" | "settings";
-type SettingsSubTab = "audio" | "apps" | "updates";
+type SettingsSubTab = "audio" | "overlay" | "shortcuts" | "apps" | "updates";
 
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.3.0";
 const FAVORITES_KEY = "voicehispano_favs_v1";
 
 const DEFAULT_DSP: DspParams = {
@@ -61,6 +66,14 @@ const DEFAULT_DSP: DspParams = {
   drive: 0,
   reverbMix: 0,
   gateThresholdDb: -65,
+  doublePitchSemitones: -12,
+  doublePitchMix: 0,
+  chorusMix: 0,
+  chorusRateHz: 1.8,
+  echoMix: 0,
+  echoMs: 210,
+  bitcrush: 0,
+  lowpassMix: 0,
 };
 
 const QUICK_TTS_PHRASES = [
@@ -104,11 +117,11 @@ function isTauriRuntime(): boolean {
 function loadFavorites(): string[] {
   try {
     const raw = localStorage.getItem(FAVORITES_KEY);
-    if (!raw) return ["clean", "broadcaster", "giant_deep"];
+    if (!raw) return ["clean", "broadcaster", "giant_deep", "robot_vocoder", "anime_bright", "demon", "alien_cosmic", "retro_8bit"];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
   } catch {
-    return ["clean", "broadcaster", "giant_deep"];
+    return ["clean", "broadcaster", "giant_deep", "robot_vocoder"];
   }
 }
 
@@ -147,6 +160,7 @@ export default function App() {
   const [category, setCategory] = useState("Todas");
   const [search, setSearch] = useState("");
   const [favorites, setFavorites] = useState<string[]>(() => loadFavorites());
+  const [wheelOpen, setWheelOpen] = useState(false);
 
   const [devices, setDevices] = useState<AudioDevicesResponse>({ inputs: [], outputs: [] });
   const [selectedInput, setSelectedInput] = useState("");
@@ -157,6 +171,12 @@ export default function App() {
   const [sounds, setSounds] = useState<SoundItem[]>([]);
   const [aiModels, setAiModels] = useState<AiModelInfo[]>([]);
   const [ttsVoices, setTtsVoices] = useState<TtsVoiceInfo[]>([]);
+  const [shortcuts, setShortcuts] = useState<ShortcutInfo[]>([]);
+  const [overlayCfg, setOverlayCfg] = useState<OverlayConfig>({
+    enabled: false,
+    position: "top-left",
+    clickThrough: true,
+  });
 
   // TTS composer state
   const [ttsText, setTtsText] = useState("¡Hola equipo! Probando la voz de texto a voz en VoiceHispano.");
@@ -202,7 +222,18 @@ export default function App() {
     } catch {
       // Ignore storage failures.
     }
-  }, [favorites]);
+    if (inTauri) {
+      void invoke("set_favorite_presets", { ids: favorites });
+    }
+  }, [favorites, inTauri]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && wheelOpen) setWheelOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [wheelOpen]);
 
   const refreshDevices = async () => {
     if (!inTauri) return;
@@ -224,7 +255,6 @@ export default function App() {
         setSelectedMonitor(mon ? mon.id : "");
       }
       if (!selectedVirtualOut && res.outputs.length > 0) {
-        // Prefer VB-Audio Cable if present; otherwise pick a virtual device or let laptop users test via Monitor directly.
         const vb = res.outputs.find((d) => d.name.toLowerCase().includes("cable"));
         const anyVirtual = res.outputs.find((d) => d.isVirtual);
         setSelectedVirtualOut(vb?.id ?? anyVirtual?.id ?? "");
@@ -286,16 +316,20 @@ export default function App() {
     if (!inTauri) return;
     void (async () => {
       try {
-        const [p, s, st, voices] = await Promise.all([
+        const [p, s, st, voices, ov, sc] = await Promise.all([
           invoke<VoicePreset[]>("get_presets"),
           invoke<SoundItem[]>("list_sounds"),
           invoke<EngineStatus>("get_engine_status"),
           invoke<TtsVoiceInfo[]>("list_tts_voices"),
+          invoke<OverlayConfig>("get_overlay_config"),
+          invoke<ShortcutInfo[]>("get_shortcuts"),
         ]);
         setPresets(p);
         setSounds(s);
         setStatus(st);
         setTtsVoices(voices);
+        setOverlayCfg(ov);
+        setShortcuts(sc);
         await refreshDevices();
         await refreshAiModels();
         void checkForUpdates(true);
@@ -304,16 +338,33 @@ export default function App() {
       }
     })();
 
-    let unlisten: (() => void) | undefined;
-    void listen<AudioMeterEvent>("audio-meter", (ev) => {
-      setMeter(ev.payload);
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    const cleanups: (() => void)[] = [];
+    void listen<AudioMeterEvent>("audio-meter", (ev) => setMeter(ev.payload)).then((fn) =>
+      cleanups.push(fn),
+    );
+    void listen<EngineStatus>("engine-status", (ev) => setStatus(ev.payload)).then((fn) =>
+      cleanups.push(fn),
+    );
+    void listen<OverlayConfig>("overlay-config", (ev) => setOverlayCfg(ev.payload)).then((fn) =>
+      cleanups.push(fn),
+    );
+    void listen("toggle-wheel", () => setWheelOpen((w) => !w)).then((fn) => cleanups.push(fn));
+
     return () => {
-      unlisten?.();
+      cleanups.forEach((fn) => fn());
     };
   }, [inTauri]);
+
+  const updateOverlay = async (patch: Partial<OverlayConfig>) => {
+    const next: OverlayConfig = { ...overlayCfg, ...patch };
+    setOverlayCfg(next);
+    if (!inTauri) return;
+    try {
+      setOverlayCfg(await invoke<OverlayConfig>("set_overlay_config", { config: next }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   const toggleEngine = async () => {
     if (!inTauri) {
@@ -530,6 +581,18 @@ export default function App() {
     });
   }, [presets, category, favorites, search]);
 
+  const wheelPresets = useMemo(() => {
+    const favList = favorites
+      .map((id) => presets.find((p) => p.id === id))
+      .filter((p): p is VoicePreset => Boolean(p));
+    const merged = [...favList];
+    for (const p of presets) {
+      if (merged.length >= 8) break;
+      if (!merged.some((m) => m.id === p.id)) merged.push(p);
+    }
+    return merged.slice(0, 8);
+  }, [presets, favorites]);
+
   const activePreset = useMemo(() => {
     return (
       presets.find((p) => p.id === status.activePresetId) ?? {
@@ -560,7 +623,7 @@ export default function App() {
           <BrandMark size={32} />
           <div className="vh-brand-copy">
             <strong>VoiceHispano</strong>
-            <span>v{APP_VERSION} • Audio Studio</span>
+            <span>v{APP_VERSION} • {presets.length} Voces</span>
           </div>
         </div>
 
@@ -616,6 +679,15 @@ export default function App() {
         </nav>
 
         <div className="vh-top-actions">
+          <button
+            type="button"
+            className="vh-pill-cta"
+            onClick={() => setWheelOpen(true)}
+            title="Rueda rápida de voces (Ctrl+Shift+R)"
+          >
+            <IconWheel size={15} />
+            Rueda
+          </button>
           {availableUpdate && (
             <button
               type="button"
@@ -634,7 +706,7 @@ export default function App() {
             type="button"
             className={`vh-pill-cta ${status.hearMyself ? "ear-on" : ""}`}
             onClick={() => void toggleHearMyself()}
-            title="Activar/desactivar retorno en tus altavoces o auriculares"
+            title="Activar/desactivar retorno (Ctrl+Shift+H)"
           >
             <IconEar size={15} />
             {status.hearMyself ? "Escuchándome" : "Escucharme"}
@@ -688,7 +760,7 @@ export default function App() {
                       <h2>Ruta de audio en vivo</h2>
                       <p>
                         {status.running
-                          ? "Motor WASAPI activo. Habla por tu micrófono para ver los niveles moverse abajo."
+                          ? "Motor WASAPI activo. Usa Ctrl+Shift+O para la Superposición y Ctrl+Shift+R para la Rueda."
                           : "Pulsa «Iniciar Audio» arriba para encender tu micrófono y escucharte al instante."}
                       </p>
                     </div>
@@ -697,7 +769,6 @@ export default function App() {
                         type="button"
                         className="btn-secondary"
                         onClick={() => void handleTestTone()}
-                        title="Reproduce un tono corto en tus altavoces/auriculares"
                       >
                         <IconBell size={14} />
                         Probar altavoz
@@ -707,11 +778,11 @@ export default function App() {
                         className="btn-secondary"
                         onClick={() => {
                           setTab("settings");
-                          setSettingsTab("audio");
+                          setSettingsTab("overlay");
                         }}
                       >
-                        <IconSliders size={14} />
-                        Cambiar dispositivos
+                        <IconMonitor size={14} />
+                        {overlayCfg.enabled ? "Overlay ON" : "Superposición"}
                       </button>
                     </div>
                   </div>
@@ -732,7 +803,7 @@ export default function App() {
                   <div className="vh-panel-head">
                     <div>
                       <h2>Ajuste rápido: {activePreset.name}</h2>
-                      <p>Modifica tono y ambiente sin salir de tus llamadas.</p>
+                      <p>Tono y timbre inmediatos sin salir de tus llamadas.</p>
                     </div>
                     <button
                       type="button"
@@ -803,7 +874,7 @@ export default function App() {
                   <IconSearch size={15} />
                   <input
                     type="text"
-                    placeholder="Filtrar voces..."
+                    placeholder={`Buscar entre ${presets.length} voces...`}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
@@ -859,8 +930,11 @@ export default function App() {
                             {preset.params.pitchSemitones} st
                           </span>
                         )}
+                        {preset.params.doublePitchMix > 0 && <span className="mini-tag">Doble Voz</span>}
+                        {preset.params.chorusMix > 0 && <span className="mini-tag">Chorus</span>}
+                        {preset.params.bitcrush > 0 && <span className="mini-tag">8-Bit</span>}
+                        {preset.params.echoMix > 0 && <span className="mini-tag">Eco</span>}
                         {preset.params.robotMix > 0 && <span className="mini-tag">Robot</span>}
-                        {preset.params.radioMix > 0 && <span className="mini-tag">Radio</span>}
                       </div>
                     </div>
                   );
@@ -877,7 +951,7 @@ export default function App() {
                   <div>
                     <h2>Texto a Voz IA (Directo a Zoom / Discord / Meet)</h2>
                     <p>
-                      Escribe cualquier frase en español o inglés y envíala con voces neuronales naturales + estilo de personaje opcional.
+                      Escribe cualquier frase y envíala con voces neuronales hispanas + cualquiera de las {presets.length} voces DSP encima.
                     </p>
                   </div>
                   <button
@@ -931,7 +1005,7 @@ export default function App() {
                         .filter((p) => p.id !== "clean")
                         .map((p) => (
                           <option key={p.id} value={p.id}>
-                            Estilo {p.name}
+                            Estilo {p.name} ({p.category})
                           </option>
                         ))}
                     </select>
@@ -994,7 +1068,7 @@ export default function App() {
                     Hablar y guardar en Soundboard
                   </button>
                   <span style={{ fontSize: 11.5, color: "var(--text-dim)", marginLeft: "auto" }}>
-                    {ttsText.length}/600 caracteres • Ctrl+Enter
+                    {ttsText.length}/600 • Ctrl+Enter
                   </span>
                 </div>
 
@@ -1005,7 +1079,7 @@ export default function App() {
                 <div className="vh-panel-head">
                   <div>
                     <h2>Voces Hispanas IA ({ttsVoices.length})</h2>
-                    <p>Elige acento regional (Perú, México, España, Argentina, Colombia, Chile o Offline).</p>
+                    <p>Perú, México, España, Argentina, Colombia, Chile, Latino US u Offline.</p>
                   </div>
                 </div>
                 <div className="tts-voice-list">
@@ -1035,7 +1109,7 @@ export default function App() {
                 <div>
                   <h2>Soundboard Instantáneo</h2>
                   <p>
-                    Dispara efectos `.mp3`, `.wav`, `.ogg`, `.flac` o frases guardadas desde Texto a Voz IA.
+                    Dispara efectos `.mp3`, `.wav`, `.ogg`, `.flac` o frases guardadas desde Texto a Voz IA (detener con `Ctrl+Shift+S`).
                   </p>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
@@ -1098,13 +1172,13 @@ export default function App() {
             </div>
           )}
 
-          {/* ==================== TAB: VOICELAB ==================== */}
+          {/* ==================== TAB: VOICELAB (EXPANDED 15 DSP CONTROLS) ==================== */}
           {tab === "lab" && (
             <div className="vh-panel">
               <div className="vh-panel-head">
                 <div>
-                  <h2>VoiceLab — Consola DSP en Tiempo Real</h2>
-                  <p>Ajusta cada etapa de la cadena de audio sin cortes ni latencia extra.</p>
+                  <h2>VoiceLab — Consola DSP Pro (15 Parámetros)</h2>
+                  <p>Combina doble pitch, chorus/vibrato, eco, bitcrusher 8-bit, filtros y reverb en tiempo real.</p>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
@@ -1126,10 +1200,11 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="lab-group-title">Tono, Doble Voz y Dinámica</div>
               <div className="slider-grid">
                 <div className="studio-fader">
                   <div className="studio-fader-head">
-                    <span>Tono (Pitch)</span>
+                    <span>Tono Principal (Pitch)</span>
                     <span>
                       {status.dspParams.pitchSemitones > 0 ? "+" : ""}
                       {status.dspParams.pitchSemitones.toFixed(1)} st
@@ -1146,6 +1221,37 @@ export default function App() {
                 </div>
                 <div className="studio-fader">
                   <div className="studio-fader-head">
+                    <span>Doble Voz / Sub-Octava (Mix)</span>
+                    <span>{Math.round(status.dspParams.doublePitchMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.doublePitchMix}
+                    onChange={(e) => void updateDsp({ doublePitchMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Tono de Doble Voz</span>
+                    <span>
+                      {status.dspParams.doublePitchSemitones > 0 ? "+" : ""}
+                      {status.dspParams.doublePitchSemitones.toFixed(1)} st
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    value={status.dspParams.doublePitchSemitones}
+                    onChange={(e) => void updateDsp({ doublePitchSemitones: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
                     <span>Timbre / Brillo</span>
                     <span>{Math.round(status.dspParams.toneTilt * 100)}%</span>
                   </div>
@@ -1158,6 +1264,98 @@ export default function App() {
                     onChange={(e) => void updateDsp({ toneTilt: parseFloat(e.target.value) })}
                   />
                 </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Puerta de Ruido (Gate)</span>
+                    <span>{Math.round(status.dspParams.gateThresholdDb)} dB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-80}
+                    max={-20}
+                    step={1}
+                    value={status.dspParams.gateThresholdDb}
+                    onChange={(e) => void updateDsp({ gateThresholdDb: parseFloat(e.target.value) })}
+                  />
+                </div>
+              </div>
+
+              <div className="lab-group-title">Modulación, Eco y Espacio</div>
+              <div className="slider-grid">
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Chorus / Vibrato / Wobble</span>
+                    <span>{Math.round(status.dspParams.chorusMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.chorusMix}
+                    onChange={(e) => void updateDsp({ chorusMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Velocidad Chorus / LFO</span>
+                    <span>{status.dspParams.chorusRateHz.toFixed(1)} Hz</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={12}
+                    step={0.2}
+                    value={status.dspParams.chorusRateHz}
+                    onChange={(e) => void updateDsp({ chorusRateHz: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Eco / Delay (Mix)</span>
+                    <span>{Math.round(status.dspParams.echoMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.echoMix}
+                    onChange={(e) => void updateDsp({ echoMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Tiempo de Eco</span>
+                    <span>{Math.round(status.dspParams.echoMs)} ms</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={40}
+                    max={480}
+                    step={10}
+                    value={status.dspParams.echoMs}
+                    onChange={(e) => void updateDsp({ echoMs: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Reverb / Cueva</span>
+                    <span>{Math.round(status.dspParams.reverbMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.reverbMix}
+                    onChange={(e) => void updateDsp({ reverbMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+              </div>
+
+              <div className="lab-group-title">Textura, Robot y Filtros</div>
+              <div className="slider-grid">
                 <div className="studio-fader">
                   <div className="studio-fader-head">
                     <span>Robot / Modulador</span>
@@ -1188,6 +1386,20 @@ export default function App() {
                 </div>
                 <div className="studio-fader">
                   <div className="studio-fader-head">
+                    <span>Bitcrusher (8-Bit / Lo-Fi)</span>
+                    <span>{Math.round(status.dspParams.bitcrush * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.bitcrush}
+                    onChange={(e) => void updateDsp({ bitcrush: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
                     <span>Radio / Walkie</span>
                     <span>{Math.round(status.dspParams.radioMix * 100)}%</span>
                   </div>
@@ -1202,6 +1414,20 @@ export default function App() {
                 </div>
                 <div className="studio-fader">
                   <div className="studio-fader-head">
+                    <span>Bajo el Agua (Low-Pass)</span>
+                    <span>{Math.round(status.dspParams.lowpassMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.lowpassMix}
+                    onChange={(e) => void updateDsp({ lowpassMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
                     <span>Saturación (Drive)</span>
                     <span>{Math.round(status.dspParams.drive * 100)}%</span>
                   </div>
@@ -1212,34 +1438,6 @@ export default function App() {
                     step={0.02}
                     value={status.dspParams.drive}
                     onChange={(e) => void updateDsp({ drive: parseFloat(e.target.value) })}
-                  />
-                </div>
-                <div className="studio-fader">
-                  <div className="studio-fader-head">
-                    <span>Reverb / Espacio</span>
-                    <span>{Math.round(status.dspParams.reverbMix * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={status.dspParams.reverbMix}
-                    onChange={(e) => void updateDsp({ reverbMix: parseFloat(e.target.value) })}
-                  />
-                </div>
-                <div className="studio-fader">
-                  <div className="studio-fader-head">
-                    <span>Puerta de Ruido (Gate)</span>
-                    <span>{Math.round(status.dspParams.gateThresholdDb)} dB</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-80}
-                    max={-20}
-                    step={1}
-                    value={status.dspParams.gateThresholdDb}
-                    onChange={(e) => void updateDsp({ gateThresholdDb: parseFloat(e.target.value) })}
                   />
                 </div>
               </div>
@@ -1268,7 +1466,7 @@ export default function App() {
                     <IconCpu size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
                     {status.aiBackendCompiled
                       ? "Backend ONNX DirectML compilado."
-                      : "Motor DSP activo • Ranura ONNX preparada (--features ai-onnx). Por derechos de autor no se incluyen voces clonadas de celebridades."}
+                      : "Motor DSP pro activo (28 voces clean-room) • Ranura ONNX preparada (--features ai-onnx). Por derechos de autor no se extraen ni redistribuyen pesos propietarios."}
                   </span>
                 </div>
 
@@ -1346,7 +1544,27 @@ export default function App() {
                   onClick={() => setSettingsTab("audio")}
                 >
                   <IconHeadphones size={14} />
-                  Audio y Micrófono
+                  Audio
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === "overlay"}
+                  className={`filter-chip ${settingsTab === "overlay" ? "active" : ""}`}
+                  onClick={() => setSettingsTab("overlay")}
+                >
+                  <IconMonitor size={14} />
+                  Superposición (Overlay)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === "shortcuts"}
+                  className={`filter-chip ${settingsTab === "shortcuts" ? "active" : ""}`}
+                  onClick={() => setSettingsTab("shortcuts")}
+                >
+                  <IconKeyboard size={14} />
+                  Atajos globales
                 </button>
                 <button
                   type="button"
@@ -1356,7 +1574,7 @@ export default function App() {
                   onClick={() => setSettingsTab("apps")}
                 >
                   <IconVideo size={14} />
-                  Guía Zoom / Discord / Meet
+                  Zoom / Discord / Meet
                 </button>
                 <button
                   type="button"
@@ -1366,7 +1584,7 @@ export default function App() {
                   onClick={() => setSettingsTab("updates")}
                 >
                   <IconDownload size={14} />
-                  Actualizaciones automáticas
+                  Actualizaciones
                 </button>
               </div>
 
@@ -1376,7 +1594,7 @@ export default function App() {
                     <div className="vh-panel-head">
                       <div>
                         <h2>Dispositivos de Audio (WASAPI)</h2>
-                        <p>Si estás en tu laptop probando sin cable virtual, deja Salida Virtual en «Solo Monitor».</p>
+                        <p>Si pruebas en tu laptop sin cable virtual, deja Salida Virtual en «Solo Monitor».</p>
                       </div>
                       <button
                         type="button"
@@ -1500,13 +1718,144 @@ export default function App() {
                 </div>
               )}
 
+              {settingsTab === "overlay" && (
+                <div className="settings-grid">
+                  <div className="vh-panel">
+                    <div className="vh-panel-head">
+                      <div>
+                        <h2>Configuración de Superposición (Overlay HUD)</h2>
+                        <p>
+                          Mantén el control sin salir de Zoom, Discord, Meet o tu juego: ve al instante qué voz está activa y tu nivel de audio en tiempo real.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Activar superposición flotante</strong>
+                        <span>Abre una cápsula transparente siempre encima de tus ventanas.</span>
+                      </div>
+                      <Switch
+                        checked={overlayCfg.enabled}
+                        label="Activar superposición"
+                        onChange={() => void updateOverlay({ enabled: !overlayCfg.enabled })}
+                      />
+                    </div>
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Clic transparente (Click-through)</strong>
+                        <span>Deja pasar tus clics al juego o videollamada debajo del indicador.</span>
+                      </div>
+                      <Switch
+                        checked={overlayCfg.clickThrough}
+                        label="Clic transparente"
+                        onChange={() => void updateOverlay({ clickThrough: !overlayCfg.clickThrough })}
+                      />
+                    </div>
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Mostrar / ocultar con atajo global</strong>
+                        <span>Funciona incluso con VoiceHispano minimizado.</span>
+                      </div>
+                      <span className="kbd-badge">Ctrl + Shift + O</span>
+                    </div>
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Abrir Rueda Rápida de voces</strong>
+                        <span>Selector radial instantáneo de tus 8 favoritas.</span>
+                      </div>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <span className="kbd-badge">Ctrl + Shift + R</span>
+                        <button type="button" className="btn-secondary" onClick={() => setWheelOpen(true)}>
+                          Probar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="vh-panel">
+                    <div className="vh-panel-head">
+                      <div>
+                        <h2>Posición en pantalla</h2>
+                        <p>Elige la esquina donde flotará el indicador de VoiceHispano.</p>
+                      </div>
+                    </div>
+
+                    <div className="overlay-preview-stage">
+                      <div className="overlay-preview-grid" />
+                      <div className="overlay-preview-label">Tu pantalla (Zoom / Discord / Juego)</div>
+                      <div
+                        className={`overlay-preview-hud pos-${overlayCfg.position}`}
+                        style={{ opacity: overlayCfg.enabled ? 1 : 0.45 }}
+                      >
+                        <BrandMark size={18} />
+                        <span>{activePreset.name}</span>
+                        <span className="mini-tag live">{overlayCfg.enabled ? "ACTIVO" : "OCULTO"}</span>
+                      </div>
+                    </div>
+
+                    <div className="field-col">
+                      <label htmlFor="vh-ov-pos">Mostrar posición</label>
+                      <select
+                        id="vh-ov-pos"
+                        className="vh-select"
+                        value={overlayCfg.position}
+                        onChange={(e) =>
+                          void updateOverlay({
+                            position: e.target.value as OverlayConfig["position"],
+                          })
+                        }
+                      >
+                        <option value="top-left">Arriba / Izquierda</option>
+                        <option value="top-right">Arriba / Derecha</option>
+                        <option value="bottom-left">Abajo / Izquierda</option>
+                        <option value="bottom-right">Abajo / Derecha</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {settingsTab === "shortcuts" && (
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>Atajos Globales de Teclado</h2>
+                      <p>
+                        Activos a nivel de sistema en Windows para controlar voz, silencio, overlay y tus primeras 4 favoritas (con estrella) sin salir de Zoom, Discord o juegos.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="shortcut-list">
+                    {shortcuts.map((sc) => (
+                      <div key={sc.id} className="shortcut-row">
+                        <div>
+                          <strong style={{ display: "block", fontSize: 13.5 }}>{sc.label}</strong>
+                          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{sc.description}</span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span className="mini-tag live">
+                            {sc.registered ? "ACTIVO" : "OCUPADO"}
+                          </span>
+                          <span className="kbd-badge">{sc.keys}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {settingsTab === "apps" && (
                 <div className="vh-panel">
                   <div className="vh-panel-head">
                     <div>
                       <h2>Conectar VoiceHispano con Zoom, Discord y Google Meet</h2>
                       <p>
-                        Recomendamos instalar el driver gratuito <strong>VB-Audio Virtual Cable</strong> (el driver virtual de Voicemod solo enruta cuando la app de Voicemod está abierta).
+                        Recomendamos instalar el driver gratuito <strong>VB-Audio Virtual Cable</strong> para un micrófono virtual 100% dedicado.
                       </p>
                     </div>
                   </div>
@@ -1612,7 +1961,7 @@ export default function App() {
               type="button"
               className={`console-icon-btn ${status.dspParams.enabled ? "on-mint" : ""}`}
               onClick={() => void toggleDspEnabled()}
-              title={status.dspParams.enabled ? "Pausar efectos (Bypass)" : "Activar efectos"}
+              title={status.dspParams.enabled ? "Pausar efectos (Ctrl+Shift+B)" : "Activar efectos (Ctrl+Shift+B)"}
               aria-label="Alternar efectos DSP"
             >
               <IconFlask size={16} />
@@ -1621,7 +1970,7 @@ export default function App() {
               type="button"
               className={`console-icon-btn ${status.hearMyself ? "on-violet" : ""}`}
               onClick={() => void toggleHearMyself()}
-              title="Escucharme"
+              title="Escucharme (Ctrl+Shift+H)"
               aria-label="Escucharme"
             >
               <IconEar size={16} />
@@ -1630,16 +1979,25 @@ export default function App() {
               type="button"
               className={`console-icon-btn ${status.micMuted ? "on-danger" : ""}`}
               onClick={() => void toggleMute()}
-              title={status.micMuted ? "Reactivar micrófono" : "Silenciar micrófono"}
+              title={status.micMuted ? "Reactivar micrófono (Ctrl+Shift+M)" : "Silenciar micrófono (Ctrl+Shift+M)"}
               aria-label="Silenciar micrófono"
             >
               {status.micMuted ? <IconMicOff size={16} /> : <IconMic size={16} />}
             </button>
             <button
               type="button"
+              className={`console-icon-btn ${overlayCfg.enabled ? "on-violet" : ""}`}
+              onClick={() => void updateOverlay({ enabled: !overlayCfg.enabled })}
+              title="Superposición flotante (Ctrl+Shift+O)"
+              aria-label="Alternar superposición"
+            >
+              <IconMonitor size={15} />
+            </button>
+            <button
+              type="button"
               className="console-icon-btn"
               onClick={() => void handleStopSounds()}
-              title="Detener todos los sonidos / TTS"
+              title="Detener sonidos / TTS (Ctrl+Shift+S)"
               aria-label="Detener sonidos"
             >
               <IconStop size={14} />
@@ -1703,6 +2061,16 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      <VoiceWheel
+        open={wheelOpen}
+        presets={wheelPresets}
+        activePresetId={status.activePresetId}
+        dspEnabled={status.dspParams.enabled}
+        onSelect={(p) => void handleApplyPreset(p)}
+        onToggleBypass={() => void toggleDspEnabled()}
+        onClose={() => setWheelOpen(false)}
+      />
     </div>
   );
 }

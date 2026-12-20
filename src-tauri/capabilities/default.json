@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for VoiceHispano main window",
-  "windows": ["main"],
+  "description": "Default capability for VoiceHispano main and overlay windows",
+  "windows": ["main", "overlay"],
   "permissions": [
     "core:default",
     "dialog:default",
     "updater:default",
-    "process:default"
+    "process:default",
+    "global-shortcut:default"
   ]
 }

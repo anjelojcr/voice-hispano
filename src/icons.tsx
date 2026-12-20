@@ -248,28 +248,71 @@ export const IconBell = ({ size = 15, className, style }: IconProps) => (
   </svg>
 );
 
+export const IconMonitor = ({ size = 15, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <rect width="20" height="14" x="2" y="3" rx="2" />
+    <path d="M8 21h8m-4-4v4" />
+  </svg>
+);
+
+export const IconKeyboard = ({ size = 15, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <path d="M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10m-9-4h.01" />
+    <rect width="20" height="16" x="2" y="4" rx="2" />
+  </svg>
+);
+
+export const IconWheel = ({ size = 15, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <circle cx="12" cy="12" r="10" />
+    <path d="M6 12c0-1.7.7-3.2 1.8-4.2" />
+    <circle cx="12" cy="12" r="2" />
+    <path d="M18 12c0 1.7-.7 3.2-1.8 4.2" />
+  </svg>
+);
+
 export function getPresetIcon(presetId: string, size = 20): ReactNode {
   switch (presetId) {
     case "clean":
+    case "streamer_pro":
       return <IconMic size={size} />;
     case "broadcaster":
+    case "narrator_epic":
       return <IconHeadphones size={size} />;
+    case "trash_mic":
+    case "old_phone":
+      return <IconVolume size={size} />;
     case "cartoon_high":
+    case "drunk_wobble":
       return <IconSmile size={size} />;
     case "anime_bright":
+    case "kawaii_chibi":
+    case "celestial":
       return <IconSparkles size={size} />;
     case "chipmunk":
+    case "glitch_corrupt":
       return <IconZap size={size} />;
     case "giant_deep":
+    case "underwater":
+    case "elder_sage":
       return <IconWaves size={size} />;
     case "demon":
+    case "abyss_monster":
       return <IconFlame size={size} />;
-    case "robot_vocoder":
-      return <IconBot size={size} />;
-    case "radio_megaphone":
-      return <IconRadio size={size} />;
+    case "ghost_ethereal":
+    case "dark_whisper":
     case "cave_reverb":
       return <IconGhost size={size} />;
+    case "robot_vocoder":
+    case "alien_cosmic":
+    case "futuristic_ai":
+      return <IconBot size={size} />;
+    case "radio_megaphone":
+    case "stadium_pa":
+    case "space_suit":
+      return <IconRadio size={size} />;
+    case "retro_8bit":
+      return <IconCpu size={size} />;
     default:
       return <IconFlask size={size} />;
   }

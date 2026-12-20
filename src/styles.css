@@ -1039,3 +1039,306 @@ select {
     grid-template-columns: 180px 1fr 220px;
   }
 }
+
+/* ==================== OVERLAY HUD WINDOW (TRANSPARENT) ==================== */
+html.overlay-mode,
+body.overlay-mode,
+body.overlay-mode #root {
+  background: transparent !important;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.overlay-hud-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 14px 0 10px;
+  border-radius: 16px;
+  background: rgba(14, 16, 24, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 94, 58, 0.15);
+  color: var(--text);
+}
+
+.hud-brand {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.hud-live-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #64748b;
+  border: 2px solid #0e1018;
+}
+
+.hud-live-dot.on {
+  background: var(--mint);
+}
+
+.hud-live-dot.muted {
+  background: var(--danger);
+}
+
+.hud-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.hud-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.hud-copy strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-copy span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hud-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 22px;
+}
+
+.hud-bars span {
+  width: 4px;
+  border-radius: 99px;
+  background: linear-gradient(0deg, var(--brand), var(--mint));
+  transition: height 60ms linear;
+}
+
+/* ==================== OVERLAY PREVIEW & HOTKEYS ==================== */
+.overlay-preview-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(circle at 25% 25%, rgba(139, 92, 246, 0.25), transparent 50%),
+    radial-gradient(circle at 75% 70%, rgba(255, 94, 58, 0.22), transparent 50%),
+    linear-gradient(135deg, #121521 0%, #090b10 100%);
+}
+
+.overlay-preview-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.overlay-preview-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.overlay-preview-hud {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 11px;
+  background: rgba(14, 16, 24, 0.92);
+  border: 1px solid var(--brand);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: all 0.2s ease;
+}
+
+.overlay-preview-hud.pos-top-left {
+  top: 14px;
+  left: 14px;
+}
+.overlay-preview-hud.pos-top-right {
+  top: 14px;
+  right: 14px;
+}
+.overlay-preview-hud.pos-bottom-left {
+  bottom: 14px;
+  left: 14px;
+}
+.overlay-preview-hud.pos-bottom-right {
+  bottom: 14px;
+  right: 14px;
+}
+
+.kbd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #0d0f16;
+  border: 1px solid var(--border-strong);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e2d6ff;
+  white-space: nowrap;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcut-row:last-child {
+  border-bottom: none;
+}
+
+.lab-group-title {
+  margin: 8px 0 2px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+/* ==================== RADIAL VOICE WHEEL MODAL ==================== */
+.wheel-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 7, 11, 0.72);
+  backdrop-filter: blur(10px);
+  display: grid;
+  place-items: center;
+  z-index: 100;
+}
+
+.wheel-stage {
+  position: relative;
+  width: 420px;
+  height: 420px;
+  display: grid;
+  place-items: center;
+}
+
+.wheel-ring {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 255, 255, 0.16);
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.08) 0%, transparent 72%);
+  pointer-events: none;
+}
+
+.wheel-node {
+  position: absolute;
+  width: 96px;
+  height: 82px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: rgba(24, 27, 38, 0.96);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 6px;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.wheel-node:hover {
+  border-color: var(--node-accent, var(--brand));
+  background: #23283b;
+}
+
+.wheel-node.active {
+  border-color: var(--node-accent, var(--brand));
+  box-shadow: 0 0 0 2px var(--node-accent, var(--brand)), 0 0 22px rgba(255, 94, 58, 0.3);
+}
+
+.wheel-node-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.2;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wheel-hub {
+  position: relative;
+  z-index: 2;
+  width: 114px;
+  height: 114px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: #141722;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+
+.wheel-hub.on {
+  border-color: var(--mint);
+  box-shadow: 0 0 24px rgba(16, 217, 163, 0.25);
+}
+
+.wheel-hub strong {
+  font-size: 12px;
+}
+
+.wheel-hub span {
+  font-size: 10px;
+  color: var(--text-dim);
+}

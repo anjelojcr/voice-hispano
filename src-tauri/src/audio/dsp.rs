@@ -13,6 +13,14 @@ pub struct AtomicDspParams {
     drive: AtomicU32,
     reverb_mix: AtomicU32,
     gate_threshold_db: AtomicU32,
+    double_pitch_semitones: AtomicU32,
+    double_pitch_mix: AtomicU32,
+    chorus_mix: AtomicU32,
+    chorus_rate_hz: AtomicU32,
+    echo_mix: AtomicU32,
+    echo_ms: AtomicU32,
+    bitcrush: AtomicU32,
+    lowpass_mix: AtomicU32,
 }
 
 impl AtomicDspParams {
@@ -27,6 +35,14 @@ impl AtomicDspParams {
             drive: AtomicU32::new(p.drive.to_bits()),
             reverb_mix: AtomicU32::new(p.reverb_mix.to_bits()),
             gate_threshold_db: AtomicU32::new(p.gate_threshold_db.to_bits()),
+            double_pitch_semitones: AtomicU32::new(p.double_pitch_semitones.to_bits()),
+            double_pitch_mix: AtomicU32::new(p.double_pitch_mix.to_bits()),
+            chorus_mix: AtomicU32::new(p.chorus_mix.to_bits()),
+            chorus_rate_hz: AtomicU32::new(p.chorus_rate_hz.to_bits()),
+            echo_mix: AtomicU32::new(p.echo_mix.to_bits()),
+            echo_ms: AtomicU32::new(p.echo_ms.to_bits()),
+            bitcrush: AtomicU32::new(p.bitcrush.to_bits()),
+            lowpass_mix: AtomicU32::new(p.lowpass_mix.to_bits()),
         }
     }
 
@@ -40,6 +56,14 @@ impl AtomicDspParams {
         self.drive.store(p.drive.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.reverb_mix.store(p.reverb_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.gate_threshold_db.store(p.gate_threshold_db.clamp(-80.0, -10.0).to_bits(), Ordering::Relaxed);
+        self.double_pitch_semitones.store(p.double_pitch_semitones.clamp(-12.0, 12.0).to_bits(), Ordering::Relaxed);
+        self.double_pitch_mix.store(p.double_pitch_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.chorus_mix.store(p.chorus_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.chorus_rate_hz.store(p.chorus_rate_hz.clamp(0.2, 12.0).to_bits(), Ordering::Relaxed);
+        self.echo_mix.store(p.echo_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.echo_ms.store(p.echo_ms.clamp(40.0, 480.0).to_bits(), Ordering::Relaxed);
+        self.bitcrush.store(p.bitcrush.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.lowpass_mix.store(p.lowpass_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     #[inline]
@@ -54,6 +78,14 @@ impl AtomicDspParams {
             drive: f32::from_bits(self.drive.load(Ordering::Relaxed)),
             reverb_mix: f32::from_bits(self.reverb_mix.load(Ordering::Relaxed)),
             gate_threshold_db: f32::from_bits(self.gate_threshold_db.load(Ordering::Relaxed)),
+            double_pitch_semitones: f32::from_bits(self.double_pitch_semitones.load(Ordering::Relaxed)),
+            double_pitch_mix: f32::from_bits(self.double_pitch_mix.load(Ordering::Relaxed)),
+            chorus_mix: f32::from_bits(self.chorus_mix.load(Ordering::Relaxed)),
+            chorus_rate_hz: f32::from_bits(self.chorus_rate_hz.load(Ordering::Relaxed)),
+            echo_mix: f32::from_bits(self.echo_mix.load(Ordering::Relaxed)),
+            echo_ms: f32::from_bits(self.echo_ms.load(Ordering::Relaxed)),
+            bitcrush: f32::from_bits(self.bitcrush.load(Ordering::Relaxed)),
+            lowpass_mix: f32::from_bits(self.lowpass_mix.load(Ordering::Relaxed)),
         }
     }
 }
@@ -100,8 +132,8 @@ impl NoiseGate {
 }
 
 /// Zero-allocation dual-tap granular delay-line pitch shifter (Hann crossfaded).
-/// shortcut: delay-line granular pitch shifting alters perceived formants at extreme shifts;
-/// upgrade to phase-vocoder / Signalsmith Stretch / ONNX VC for formant-independent character realism.
+/// shortcut: granular delay-line pitch shifting alters formants at extreme shifts;
+/// upgrade to phase-vocoder or ONNX VC for formant-independent character realism.
 struct PitchShifter {
     buf: Vec<f32>,
     write_pos: usize,
@@ -111,7 +143,6 @@ struct PitchShifter {
 
 impl PitchShifter {
     fn new(sample_rate: f32) -> Self {
-        // ~28 ms window keeps vocal pitch tracking smooth with low real-time latency.
         let win = ((sample_rate * 0.028) as usize).clamp(512, 2048);
         Self {
             buf: vec![0.0; win * 2],
@@ -134,7 +165,7 @@ impl PitchShifter {
         }
         let idx0 = rpos as usize % len;
         let idx1 = (idx0 + 1) % len;
-        let frac = rpos - (rpos.floor());
+        let frac = rpos - rpos.floor();
         self.buf[idx0] * (1.0 - frac) + self.buf[idx1] * frac
     }
 
@@ -149,18 +180,122 @@ impl PitchShifter {
             self.phase = (self.phase + step).rem_euclid(1.0);
             let p1 = self.phase;
             let p2 = (self.phase + 0.5).rem_euclid(1.0);
-
-            // Offset by 2 samples to stay safely behind write_pos.
             let d1 = 2.0 + p1 * self.window_samples;
             let d2 = 2.0 + p2 * self.window_samples;
-
-            // Raised cosine (Hann) crossfade keeps sum of weights == 1.0.
             let w1 = 0.5 - 0.5 * (2.0 * PI * p1).cos();
             let w2 = 1.0 - w1;
             self.read_interp(d1) * w1 + self.read_interp(d2) * w2
         };
         self.write_pos = (self.write_pos + 1) % self.buf.len();
         out
+    }
+}
+
+/// LFO-modulated fractional delay for Chorus / Vibrato / Alien / Underwater effects.
+struct ChorusVibrato {
+    buf: Vec<f32>,
+    pos: usize,
+    phase: f32,
+    sample_rate: f32,
+}
+
+impl ChorusVibrato {
+    fn new(sample_rate: f32) -> Self {
+        let cap = ((sample_rate * 0.045) as usize).max(1024);
+        Self {
+            buf: vec![0.0; cap],
+            pos: 0,
+            phase: 0.0,
+            sample_rate,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, mix: f32, rate_hz: f32) -> f32 {
+        self.buf[self.pos] = x;
+        let out = if mix <= 0.005 {
+            x
+        } else {
+            self.phase = (self.phase + rate_hz / self.sample_rate) % 1.0;
+            let lfo = (2.0 * PI * self.phase).sin();
+            // Center at 11 ms, modulate +/- 5 ms for rich chorus or deep wobble.
+            let delay_ms = 11.0 + lfo * (4.5 + mix * 3.0);
+            let delay_s = (delay_ms * 0.001 * self.sample_rate).clamp(2.0, (self.buf.len() - 3) as f32);
+            let len = self.buf.len();
+            let mut rpos = self.pos as f32 - delay_s;
+            if rpos < 0.0 {
+                rpos += len as f32;
+            }
+            let i0 = rpos as usize % len;
+            let i1 = (i0 + 1) % len;
+            let frac = rpos - rpos.floor();
+            let delayed = self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac;
+            x * (1.0 - mix * 0.65) + delayed * (mix * 0.85)
+        };
+        self.pos = (self.pos + 1) % self.buf.len();
+        out
+    }
+}
+
+/// Zero-allocation feedback echo / slapback delay line (up to 500 ms).
+struct EchoDelay {
+    buf: Vec<f32>,
+    pos: usize,
+    sample_rate: f32,
+}
+
+impl EchoDelay {
+    fn new(sample_rate: f32) -> Self {
+        let cap = ((sample_rate * 0.52) as usize).max(8192);
+        Self {
+            buf: vec![0.0; cap],
+            pos: 0,
+            sample_rate,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, mix: f32, delay_ms: f32) -> f32 {
+        let delay_samples = ((delay_ms.clamp(40.0, 480.0) * 0.001) * self.sample_rate) as usize;
+        let delay_samples = delay_samples.min(self.buf.len() - 1).max(1);
+        let read_idx = (self.pos + self.buf.len() - delay_samples) % self.buf.len();
+        let delayed = self.buf[read_idx];
+        let fb = if mix > 0.005 { 0.42 } else { 0.0 };
+        self.buf[self.pos] = (x + delayed * fb).clamp(-2.0, 2.0);
+        self.pos = (self.pos + 1) % self.buf.len();
+        if mix <= 0.005 {
+            x
+        } else {
+            x + delayed * mix * 0.72
+        }
+    }
+}
+
+/// Lo-Fi Bitcrusher + Sample-Rate Decimator (8-Bit, Retro, Glitch, Old Phone).
+struct Bitcrusher {
+    hold: f32,
+    counter: f32,
+}
+
+impl Bitcrusher {
+    fn new() -> Self {
+        Self { hold: 0.0, counter: 0.0 }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, amount: f32) -> f32 {
+        if amount <= 0.005 {
+            return x;
+        }
+        // Decimate sample rate from 1x up to ~16x and quantize amplitude levels.
+        let step = 1.0 + amount * amount * 14.0;
+        self.counter += 1.0;
+        if self.counter >= step {
+            self.counter -= step;
+            let levels = (32.0 - amount * 26.0).max(4.0);
+            self.hold = (x * levels).round() / levels;
+        }
+        x * (1.0 - amount) + self.hold * amount
     }
 }
 
@@ -210,8 +345,9 @@ impl Biquad {
         let w0 = 2.0 * PI * freq.clamp(200.0, sr * 0.45) / sr;
         let cos_w = w0.cos();
         let sin_w = w0.sin();
-        let alpha = sin_w / 2.0 * 2.0_f32.sqrt();
+        let alpha = sin_w / 2.0 * ((a + 1.0 / a) * (1.0 / 0.9 - 1.0) + 2.0).max(0.01).sqrt();
         let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+
         let a0 = (a + 1.0) - (a - 1.0) * cos_w + two_sqrt_a_alpha;
         self.b0 = (a * ((a + 1.0) + (a - 1.0) * cos_w + two_sqrt_a_alpha)) / a0;
         self.b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w)) / a0;
@@ -233,41 +369,43 @@ struct CombFilter {
     buf: Vec<f32>,
     idx: usize,
     feedback: f32,
-    damp_state: f32,
+    damp: f32,
+    filter_store: f32,
 }
 
 impl CombFilter {
-    fn new(delay_samples: usize, feedback: f32) -> Self {
+    fn new(size: usize, feedback: f32) -> Self {
         Self {
-            buf: vec![0.0; delay_samples.max(8)],
+            buf: vec![0.0; size.max(16)],
             idx: 0,
             feedback,
-            damp_state: 0.0,
+            damp: 0.25,
+            filter_store: 0.0,
         }
     }
 
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
-        let y = self.buf[self.idx];
-        self.damp_state = y * 0.72 + self.damp_state * 0.28;
-        self.buf[self.idx] = x + self.damp_state * self.feedback;
+        let out = self.buf[self.idx];
+        self.filter_store = out * (1.0 - self.damp) + self.filter_store * self.damp;
+        self.buf[self.idx] = x + self.filter_store * self.feedback;
         self.idx = (self.idx + 1) % self.buf.len();
-        y
+        out
     }
 }
 
 struct AllPassFilter {
     buf: Vec<f32>,
     idx: usize,
-    gain: f32,
+    feedback: f32,
 }
 
 impl AllPassFilter {
-    fn new(delay_samples: usize, gain: f32) -> Self {
+    fn new(size: usize, feedback: f32) -> Self {
         Self {
-            buf: vec![0.0; delay_samples.max(8)],
+            buf: vec![0.0; size.max(16)],
             idx: 0,
-            gain,
+            feedback,
         }
     }
 
@@ -275,7 +413,7 @@ impl AllPassFilter {
     fn process(&mut self, x: f32) -> f32 {
         let buf_out = self.buf[self.idx];
         let y = -x + buf_out;
-        self.buf[self.idx] = x + buf_out * self.gain;
+        self.buf[self.idx] = x + buf_out * self.feedback;
         self.idx = (self.idx + 1) % self.buf.len();
         y
     }
@@ -327,11 +465,16 @@ pub struct DspChain {
     dc_hp: Biquad,
     gate: NoiseGate,
     pitch: PitchShifter,
+    double_pitch: PitchShifter,
     tone_shelf: Biquad,
     last_tone_tilt: f32,
+    chorus: ChorusVibrato,
+    ring_phase: f32,
+    bitcrusher: Bitcrusher,
     radio_hp: Biquad,
     radio_lp: Biquad,
-    ring_phase: f32,
+    muffle_lp: Biquad,
+    echo: EchoDelay,
     reverb: SchroederReverb,
 }
 
@@ -344,17 +487,24 @@ impl DspChain {
         radio_hp.set_highpass(sr, 380.0, 0.9);
         let mut radio_lp = Biquad::bypass();
         radio_lp.set_lowpass(sr, 3100.0, 0.9);
+        let mut muffle_lp = Biquad::bypass();
+        muffle_lp.set_lowpass(sr, 480.0, 0.85);
 
         Self {
             sample_rate: sr,
             dc_hp,
             gate: NoiseGate::new(sr),
             pitch: PitchShifter::new(sr),
+            double_pitch: PitchShifter::new(sr),
             tone_shelf: Biquad::bypass(),
             last_tone_tilt: 0.0,
+            chorus: ChorusVibrato::new(sr),
+            ring_phase: 0.0,
+            bitcrusher: Bitcrusher::new(),
             radio_hp,
             radio_lp,
-            ring_phase: 0.0,
+            muffle_lp,
+            echo: EchoDelay::new(sr),
             reverb: SchroederReverb::new(sr),
         }
     }
@@ -369,19 +519,29 @@ impl DspChain {
             return (soft_limit(x), gate_open);
         }
 
-        // 1. Pitch shifting
-        x = self.pitch.process(x, p.pitch_semitones);
+        // 1. Primary pitch + optional parallel secondary pitch (sub-octave / harmony doubler)
+        let main_voice = self.pitch.process(x, p.pitch_semitones);
+        let second_voice = self.double_pitch.process(x, p.double_pitch_semitones);
+        x = if p.double_pitch_mix > 0.005 {
+            main_voice * (1.0 - p.double_pitch_mix * 0.35) + second_voice * p.double_pitch_mix
+        } else {
+            main_voice
+        };
 
-        // 2. Tone/brightness shelf (recompute coefficients only when UI slider changes)
+        // 2. Tone/brightness shelf
         if (p.tone_tilt - self.last_tone_tilt).abs() > 0.01 {
             self.last_tone_tilt = p.tone_tilt;
-            self.tone_shelf.set_high_shelf(self.sample_rate, 1600.0, p.tone_tilt * 9.0);
+            self.tone_shelf
+                .set_high_shelf(self.sample_rate, 1600.0, p.tone_tilt * 9.0);
         }
         if p.tone_tilt.abs() > 0.01 {
             x = self.tone_shelf.process(x);
         }
 
-        // 3. Ring modulator (Robot / Android)
+        // 3. Chorus / Vibrato / Alien Wobble
+        x = self.chorus.process(x, p.chorus_mix, p.chorus_rate_hz);
+
+        // 4. Ring modulator (Robot / Android)
         if p.robot_mix > 0.005 {
             self.ring_phase = (self.ring_phase + p.robot_freq_hz / self.sample_rate) % 1.0;
             let carrier = (2.0 * PI * self.ring_phase).sin();
@@ -389,23 +549,31 @@ impl DspChain {
             x = x * (1.0 - p.robot_mix) + mod_sig * p.robot_mix;
         }
 
-        // 4. Radio / Walkie-Talkie band-pass filter
+        // 5. Bitcrusher (8-Bit / Glitch / Trash Mic)
+        x = self.bitcrusher.process(x, p.bitcrush);
+
+        // 6. Radio / Walkie band-pass & Deep Underwater low-pass
         if p.radio_mix > 0.005 {
-            let bp = self.radio_lp.process(self.radio_hp.process(x)) * 1.5;
+            let bp = self.radio_lp.process(self.radio_hp.process(x)) * 1.45;
             x = x * (1.0 - p.radio_mix) + bp * p.radio_mix;
         }
+        if p.lowpass_mix > 0.005 {
+            let lp = self.muffle_lp.process(x) * 1.35;
+            x = x * (1.0 - p.lowpass_mix) + lp * p.lowpass_mix;
+        }
 
-        // 5. Soft overdrive saturation
+        // 7. Soft overdrive saturation
         if p.drive > 0.005 {
             let pre = 1.0 + p.drive * 10.0;
             let sat = (x * pre).tanh();
             x = x * (1.0 - p.drive * 0.7) + sat * (p.drive * 0.7);
         }
 
-        // 6. Schroeder reverb
+        // 8. Feedback Echo + Schroeder Reverb
+        x = self.echo.process(x, p.echo_mix, p.echo_ms);
         x = self.reverb.process(x, p.reverb_mix);
 
-        // 7. Safety limiter
+        // 9. Safety limiter
         (soft_limit(x), gate_open)
     }
 }
@@ -426,7 +594,9 @@ mod tests {
     #[test]
     fn all_presets_produce_finite_bounded_audio() {
         let sr = 48_000;
-        for preset in builtin_presets() {
+        let all = builtin_presets();
+        assert!(all.len() >= 25, "Expected rich catalog of presets, got {}", all.len());
+        for preset in all {
             let mut dsp = DspChain::new(sr);
             let mut max_abs = 0.0_f32;
             for i in 0..4800 {
@@ -457,7 +627,7 @@ mod tests {
 
     #[test]
     fn atomic_params_round_trip() {
-        let orig = builtin_presets()[3].params;
+        let orig = builtin_presets()[10].params;
         let atomic = AtomicDspParams::new(DspParams::default());
         atomic.store(orig);
         assert_eq!(atomic.load(), orig);
