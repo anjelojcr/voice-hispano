@@ -11,6 +11,7 @@ export default function OverlayHud() {
     inputPeak: 0,
     outputPeak: 0,
     gateOpen: false,
+    vadProb: 0,
     recording: false,
     recordingSec: 0,
   });

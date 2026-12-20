@@ -1,11 +1,13 @@
-use crate::audio::dsp::{soft_limit, AtomicDspParams, DspChain};
+use crate::audio::dsp::{
+    soft_limit, AcousticCleaner, AtomicCleanupConfig, AtomicDspParams, DspChain,
+};
 use crate::audio::recorder::{
     delete_recording_in_dir, resolve_recordings_dir, scan_recordings, write_pcm16_wav,
 };
 use crate::audio::soundboard::{decode_audio_file, SoundCommand, SoundboardMixer};
 use crate::models::{
-    builtin_presets, AudioDeviceInfo, AudioDevicesResponse, AudioMeterEvent, DspParams,
-    EngineStatus, RecordingItem, SoundItem, StopRecordingResult,
+    builtin_presets, AudioCleanupConfig, AudioDeviceInfo, AudioDevicesResponse, AudioMeterEvent,
+    DspParams, EngineStatus, RecordingItem, SoundItem, StopRecordingResult,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
@@ -25,12 +27,14 @@ const MAX_RECORDING_SAMPLES: usize = 48_000 * 60 * 30; // 30 min safety cap (~34
 
 struct SharedAudioState {
     dsp: AtomicDspParams,
+    cleanup: AtomicCleanupConfig,
     hear_myself: AtomicBool,
     mic_muted: AtomicBool,
     mic_gain: AtomicU32,
     soundboard_gain: AtomicU32,
     input_peak: AtomicU32,
     output_peak: AtomicU32,
+    vad_prob: AtomicU32,
     gate_open: AtomicBool,
     recording: AtomicBool,
     recorded_samples: AtomicU64,
@@ -41,12 +45,14 @@ impl SharedAudioState {
     fn new() -> Self {
         Self {
             dsp: AtomicDspParams::new(DspParams::default()),
+            cleanup: AtomicCleanupConfig::new(AudioCleanupConfig::default()),
             hear_myself: AtomicBool::new(true),
             mic_muted: AtomicBool::new(false),
             mic_gain: AtomicU32::new(1.0_f32.to_bits()),
             soundboard_gain: AtomicU32::new(0.85_f32.to_bits()),
             input_peak: AtomicU32::new(0.0_f32.to_bits()),
             output_peak: AtomicU32::new(0.0_f32.to_bits()),
+            vad_prob: AtomicU32::new(0.0_f32.to_bits()),
             gate_open: AtomicBool::new(true),
             recording: AtomicBool::new(false),
             recorded_samples: AtomicU64::new(0),
@@ -319,6 +325,11 @@ impl AudioEngineHandle {
         self.status()
     }
 
+    pub fn set_cleanup_config(&self, cleanup: AudioCleanupConfig) -> EngineStatus {
+        self.shared.cleanup.store(cleanup);
+        self.status()
+    }
+
     pub fn set_hear_myself(&self, enabled: bool) -> EngineStatus {
         self.shared.hear_myself.store(enabled, Ordering::Relaxed);
         self.status()
@@ -569,6 +580,7 @@ impl AudioEngineHandle {
             input_peak: f32::from_bits(self.shared.input_peak.load(Ordering::Relaxed)),
             output_peak: f32::from_bits(self.shared.output_peak.load(Ordering::Relaxed)),
             gate_open: self.shared.gate_open.load(Ordering::Relaxed),
+            vad_prob: f32::from_bits(self.shared.vad_prob.load(Ordering::Relaxed)),
             recording: self.shared.recording.load(Ordering::Relaxed),
             recording_sec: self.shared.recording_sec(),
         }
@@ -588,6 +600,7 @@ impl AudioEngineHandle {
             soundboard_gain: f32::from_bits(self.shared.soundboard_gain.load(Ordering::Relaxed)),
             active_preset_id: m.active_preset_id.clone(),
             dsp_params: self.shared.dsp.load(),
+            cleanup: self.shared.cleanup.load(),
             active_ai_model: m.active_ai_model.clone(),
             ai_backend_compiled: cfg!(feature = "ai-onnx"),
             warning: m.warning.clone(),
@@ -898,7 +911,9 @@ fn start_streams(
                           mut rec_q: ringbuf::HeapProd<f32>,
                           mut s_mixer: SoundboardMixer,
                           direct_monitor_only: bool| {
+        let mut cleaner = AcousticCleaner::new(sr);
         let mut dsp = DspChain::new(sr);
+        let mut last_speaker_out = 0.0_f32;
         let target_drift_max = ((sr as usize) / 25).max(1024);
         move || -> f32 {
             let occ = rx.occupied_len();
@@ -911,16 +926,26 @@ fn start_streams(
             let mic_gain = f32::from_bits(shared_ref.mic_gain.load(Ordering::Relaxed));
             let sb_gain = f32::from_bits(shared_ref.soundboard_gain.load(Ordering::Relaxed));
             let params = shared_ref.dsp.load();
+            let cleanup = shared_ref.cleanup.load();
 
             let (voice_out, gate_open) = if mic_muted {
+                shared_ref.vad_prob.store(0.0_f32.to_bits(), Ordering::Relaxed);
                 (0.0, false)
             } else {
-                dsp.process_sample(raw * mic_gain, &params)
+                let speaker_ref = if shared_ref.hear_myself.load(Ordering::Relaxed) {
+                    last_speaker_out
+                } else {
+                    0.0
+                };
+                let (cleaned, vad) = cleaner.process_sample(raw * mic_gain, speaker_ref, &cleanup);
+                shared_ref.vad_prob.store(vad.to_bits(), Ordering::Relaxed);
+                dsp.process_sample(cleaned, &params)
             };
             shared_ref.gate_open.store(gate_open, Ordering::Relaxed);
 
             let sb_out = s_mixer.next_sample(sb_gain);
             let mixed = soft_limit(voice_out + sb_out);
+            last_speaker_out = mixed;
 
             let mut peak = f32::from_bits(shared_ref.output_peak.load(Ordering::Relaxed));
             peak = (peak * 0.9995).max(mixed.abs());

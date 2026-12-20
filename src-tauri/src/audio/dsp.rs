@@ -1,6 +1,247 @@
-use crate::models::DspParams;
+use crate::models::{AudioCleanupConfig, DspParams};
+use nnnoiseless::DenoiseState;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Lock-free atomic snapshot of global acoustic cleanup settings (RNNoise + Anti-Echo + Compressor).
+pub struct AtomicCleanupConfig {
+    noise_suppression: AtomicBool,
+    noise_suppression_mix: AtomicU32,
+    echo_suppression: AtomicBool,
+    echo_suppression_strength: AtomicU32,
+    vocal_compressor: AtomicBool,
+}
+
+impl AtomicCleanupConfig {
+    pub fn new(c: AudioCleanupConfig) -> Self {
+        Self {
+            noise_suppression: AtomicBool::new(c.noise_suppression),
+            noise_suppression_mix: AtomicU32::new(c.noise_suppression_mix.to_bits()),
+            echo_suppression: AtomicBool::new(c.echo_suppression),
+            echo_suppression_strength: AtomicU32::new(c.echo_suppression_strength.to_bits()),
+            vocal_compressor: AtomicBool::new(c.vocal_compressor),
+        }
+    }
+
+    pub fn store(&self, c: AudioCleanupConfig) {
+        self.noise_suppression
+            .store(c.noise_suppression, Ordering::Relaxed);
+        self.noise_suppression_mix.store(
+            c.noise_suppression_mix.clamp(0.0, 1.0).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.echo_suppression
+            .store(c.echo_suppression, Ordering::Relaxed);
+        self.echo_suppression_strength.store(
+            c.echo_suppression_strength.clamp(0.0, 1.0).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.vocal_compressor
+            .store(c.vocal_compressor, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn load(&self) -> AudioCleanupConfig {
+        AudioCleanupConfig {
+            noise_suppression: self.noise_suppression.load(Ordering::Relaxed),
+            noise_suppression_mix: f32::from_bits(
+                self.noise_suppression_mix.load(Ordering::Relaxed),
+            ),
+            echo_suppression: self.echo_suppression.load(Ordering::Relaxed),
+            echo_suppression_strength: f32::from_bits(
+                self.echo_suppression_strength.load(Ordering::Relaxed),
+            ),
+            vocal_compressor: self.vocal_compressor.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Real-time zero-allocation neural noise suppression powered by RNNoise (`nnnoiseless`).
+/// Processes 10 ms frames (480 samples at 48 kHz) and exposes neural Voice Activity Detection (VAD).
+pub struct NeuralDenoiser {
+    state: Box<DenoiseState<'static>>,
+    in_buf: [f32; DenoiseState::FRAME_SIZE],
+    out_buf: [f32; DenoiseState::FRAME_SIZE],
+    pos: usize,
+    vad_prob: f32,
+}
+
+impl NeuralDenoiser {
+    pub fn new() -> Self {
+        Self {
+            state: DenoiseState::new(),
+            in_buf: [0.0; DenoiseState::FRAME_SIZE],
+            out_buf: [0.0; DenoiseState::FRAME_SIZE],
+            pos: 0,
+            vad_prob: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32, enabled: bool, mix: f32) -> (f32, f32) {
+        if !enabled || mix <= 0.005 {
+            return (x, 1.0);
+        }
+        // RNNoise expects PCM amplitude scaled to signed 16-bit range [-32768, 32767].
+        self.in_buf[self.pos] = x * 32768.0;
+        let denoised = self.out_buf[self.pos] / 32768.0;
+        self.pos += 1;
+        if self.pos >= DenoiseState::FRAME_SIZE {
+            let mut next_out = [0.0_f32; DenoiseState::FRAME_SIZE];
+            self.vad_prob = self.state.process_frame(&mut next_out, &self.in_buf);
+            self.out_buf = next_out;
+            self.pos = 0;
+        }
+        let wet = mix.clamp(0.0, 1.0);
+        (x * (1.0 - wet) + denoised * wet, self.vad_prob)
+    }
+}
+
+/// Adaptive acoustic echo / laptop-speaker feedback suppressor + room-echo tail attenuator.
+/// shortcut: envelope + neural VAD acoustic suppression prevents speaker howling and room tail echo;
+/// full linear AEC (WebRTC AEC3) would be needed for simultaneous double-talk on loud laptop speakers.
+pub struct EchoGuard {
+    ref_env: f32,
+    mic_env: f32,
+    gain: f32,
+    attack_c: f32,
+    release_c: f32,
+    env_c: f32,
+}
+
+impl EchoGuard {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            ref_env: 0.0,
+            mic_env: 0.0,
+            gain: 1.0,
+            attack_c: (-1.0 / (0.004 * sample_rate)).exp(),
+            release_c: (-1.0 / (0.085 * sample_rate)).exp(),
+            env_c: (-1.0 / (0.025 * sample_rate)).exp(),
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32, speaker_ref: f32, vad_prob: f32, strength: f32) -> f32 {
+        self.ref_env = self.env_c * self.ref_env + (1.0 - self.env_c) * speaker_ref.abs();
+        self.mic_env = self.env_c * self.mic_env + (1.0 - self.env_c) * x.abs();
+
+        if strength <= 0.005 {
+            self.gain = 1.0;
+            return x;
+        }
+
+        let mut target = 1.0_f32;
+        // 1. Acoustic speaker bleed / feedback guard: when speaker output dominates mic energy.
+        let bleed_thresh = self.ref_env * (0.25 + strength * 0.85);
+        if self.ref_env > 0.015 && self.mic_env < bleed_thresh {
+            let ratio = (self.mic_env / bleed_thresh.max(1e-5)).clamp(0.0, 1.0);
+            let min_floor = (1.0 - strength * 0.94).max(0.03);
+            target = target.min(min_floor + (ratio * ratio) * (1.0 - min_floor));
+        }
+
+        // 2. Room-echo tail suppression: gently tighten non-speech tails when neural VAD drops.
+        if vad_prob < 0.35 {
+            let vad_scale = (vad_prob / 0.35).clamp(0.0, 1.0);
+            let tail_floor = (1.0 - strength * 0.85).max(0.08);
+            target = target.min(tail_floor + vad_scale * (1.0 - tail_floor));
+        }
+
+        let coeff = if target < self.gain {
+            self.attack_c
+        } else {
+            self.release_c
+        };
+        self.gain = coeff * self.gain + (1.0 - coeff) * target;
+        x * self.gain
+    }
+}
+
+/// Smooth studio RMS vocal compressor for consistent speech loudness in calls.
+pub struct VocalCompressor {
+    env: f32,
+    attack_c: f32,
+    release_c: f32,
+}
+
+impl VocalCompressor {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            env: 0.0,
+            attack_c: (-1.0 / (0.008 * sample_rate)).exp(),
+            release_c: (-1.0 / (0.110 * sample_rate)).exp(),
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32, enabled: bool) -> f32 {
+        if !enabled {
+            return x;
+        }
+        let abs_x = x.abs();
+        let coeff = if abs_x > self.env {
+            self.attack_c
+        } else {
+            self.release_c
+        };
+        self.env = coeff * self.env + (1.0 - coeff) * abs_x;
+
+        let thresh = 0.14_f32; // ~ -17 dBFS
+        let ratio = 3.0_f32;
+        let gain = if self.env > thresh {
+            let over = self.env / thresh;
+            let compressed = over.powf(1.0 / ratio);
+            (compressed / over) * 1.32
+        } else {
+            1.32
+        };
+        x * gain
+    }
+}
+
+/// Complete real-time acoustic front-end (Rumble HP -> RNNoise AI -> Anti-Echo -> Vocal Compressor).
+pub struct AcousticCleaner {
+    rumble_hp: Biquad,
+    denoiser: NeuralDenoiser,
+    echo_guard: EchoGuard,
+    compressor: VocalCompressor,
+}
+
+impl AcousticCleaner {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8_000) as f32;
+        let mut rumble_hp = Biquad::bypass();
+        rumble_hp.set_highpass(sr, 85.0, 0.707);
+        Self {
+            rumble_hp,
+            denoiser: NeuralDenoiser::new(),
+            echo_guard: EchoGuard::new(sr),
+            compressor: VocalCompressor::new(sr),
+        }
+    }
+
+    #[inline]
+    pub fn process_sample(
+        &mut self,
+        input: f32,
+        speaker_ref: f32,
+        cfg: &AudioCleanupConfig,
+    ) -> (f32, f32) {
+        let mut x = self.rumble_hp.process(input);
+        let (denoised, vad) =
+            self.denoiser
+                .process_sample(x, cfg.noise_suppression, cfg.noise_suppression_mix);
+        x = denoised;
+
+        if cfg.echo_suppression {
+            x = self
+                .echo_guard
+                .process(x, speaker_ref, vad, cfg.echo_suppression_strength);
+        }
+        x = self.compressor.process(x, cfg.vocal_compressor);
+        (x, vad)
+    }
+}
 
 /// Lock-free atomic snapshot of DSP parameters read by the real-time audio callback.
 pub struct AtomicDspParams {
@@ -631,5 +872,51 @@ mod tests {
         let atomic = AtomicDspParams::new(DspParams::default());
         atomic.store(orig);
         assert_eq!(atomic.load(), orig);
+    }
+
+    #[test]
+    fn rnnoise_reduces_stationary_noise_and_stays_finite() {
+        let mut denoiser = NeuralDenoiser::new();
+        let mut seed: u32 = 0x1234_5678;
+        let mut in_energy = 0.0_f64;
+        let mut out_energy = 0.0_f64;
+        for i in 0..9600 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let noise = ((seed >> 9) as f32 / (u32::MAX >> 9) as f32) * 0.06 - 0.03;
+            let (y, vad) = denoiser.process_sample(noise, true, 1.0);
+            assert!(y.is_finite() && vad.is_finite());
+            if i >= 2400 {
+                in_energy += (noise as f64).powi(2);
+                out_energy += (y as f64).powi(2);
+            }
+        }
+        assert!(
+            out_energy < in_energy * 0.35,
+            "RNNoise did not meaningfully attenuate white noise: out={out_energy} vs in={in_energy}"
+        );
+    }
+
+    #[test]
+    fn echo_guard_attenuates_speaker_bleed() {
+        let mut guard = EchoGuard::new(48_000.0);
+        let mut last = 1.0_f32;
+        for _ in 0..4800 {
+            last = guard.process(0.05, 0.45, 0.05, 0.85).abs();
+        }
+        assert!(last < 0.015, "EchoGuard failed to attenuate speaker bleed: {last}");
+    }
+
+    #[test]
+    fn vocal_compressor_tames_loud_peaks() {
+        let mut comp = VocalCompressor::new(48_000.0);
+        let mut peak = 0.0_f32;
+        for i in 0..4800 {
+            let s = (2.0 * PI * 300.0 * i as f32 / 48_000.0).sin() * 0.9;
+            let y = comp.process(s, true);
+            if i > 2000 {
+                peak = peak.max(y.abs());
+            }
+        }
+        assert!(peak < 0.72, "Vocal compressor failed to reduce loud peak: {peak}");
     }
 }

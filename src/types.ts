@@ -102,6 +102,14 @@ export interface StopRecordingResult {
   savedSound: SoundItem | null;
 }
 
+export interface AudioCleanupConfig {
+  noiseSuppression: boolean;
+  noiseSuppressionMix: number;
+  echoSuppression: boolean;
+  echoSuppressionStrength: number;
+  vocalCompressor: boolean;
+}
+
 export interface EngineStatus {
   running: boolean;
   inputDevice: string | null;
@@ -114,6 +122,7 @@ export interface EngineStatus {
   soundboardGain: number;
   activePresetId: string;
   dspParams: DspParams;
+  cleanup: AudioCleanupConfig;
   activeAiModel: string | null;
   aiBackendCompiled: boolean;
   warning: string | null;
@@ -125,6 +134,7 @@ export interface AudioMeterEvent {
   inputPeak: number;
   outputPeak: number;
   gateOpen: boolean;
+  vadProb: number;
   recording: boolean;
   recordingSec: number;
 }

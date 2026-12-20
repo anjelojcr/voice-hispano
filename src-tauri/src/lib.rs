@@ -5,9 +5,9 @@ use audio::engine::AudioEngineHandle;
 use audio::recorder::resolve_recordings_dir;
 use audio::tts::{curated_tts_voices, synthesize_tts};
 use models::{
-    builtin_presets, resolve_models_dir, scan_ai_models, AiModelInfo, AudioDevicesResponse,
-    DspParams, EngineStatus, OverlayConfig, RecordingItem, ShortcutInfo, SoundItem,
-    StopRecordingResult, TtsSpeakResult, TtsVoiceInfo, VoicePreset,
+    builtin_presets, resolve_models_dir, scan_ai_models, AiModelInfo, AudioCleanupConfig,
+    AudioDevicesResponse, DspParams, EngineStatus, OverlayConfig, RecordingItem, ShortcutInfo,
+    SoundItem, StopRecordingResult, TtsSpeakResult, TtsVoiceInfo, VoicePreset,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -138,6 +138,17 @@ fn set_dsp_params(app: AppHandle, state: State<'_, AppState>, params: DspParams)
 }
 
 #[tauri::command]
+fn set_cleanup_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cleanup: AudioCleanupConfig,
+) -> EngineStatus {
+    let st = state.engine.set_cleanup_config(cleanup);
+    broadcast_status(&app, &st);
+    st
+}
+
+#[tauri::command]
 fn set_hear_myself(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> EngineStatus {
     let st = state.engine.set_hear_myself(enabled);
     broadcast_status(&app, &st);
@@ -246,6 +257,44 @@ async fn speak_tts(
 fn list_ai_models() -> Vec<AiModelInfo> {
     let dir = resolve_models_dir();
     scan_ai_models(&dir)
+}
+
+#[tauri::command]
+fn import_ai_model(source_path: String) -> Result<AiModelInfo, String> {
+    let src = std::path::Path::new(&source_path);
+    let is_onnx = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("onnx"))
+        .unwrap_or(false);
+    if !is_onnx {
+        return Err("Solo se admiten modelos en formato .onnx.".into());
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| "Nombre de archivo inválido.".to_string())?;
+    let models_dir = resolve_models_dir();
+    std::fs::create_dir_all(&models_dir)
+        .map_err(|e| format!("No se pudo preparar la carpeta models/: {e}"))?;
+    let dest = models_dir.join(file_name);
+    if src != dest {
+        std::fs::copy(src, &dest)
+            .map_err(|e| format!("No se pudo copiar el modelo .onnx: {e}"))?;
+    }
+    let size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    let name = dest
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Modelo ONNX")
+        .to_string();
+    let path_str = dest.to_string_lossy().to_string();
+    Ok(AiModelInfo {
+        id: path_str.clone(),
+        name,
+        path: path_str,
+        size_bytes,
+        backend_compiled: cfg!(feature = "ai-onnx"),
+    })
 }
 
 #[tauri::command]
@@ -396,6 +445,13 @@ fn register_default_shortcuts(app: &AppHandle) -> Vec<ShortcutInfo> {
             Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyG),
         ),
         (
+            "noise",
+            "Anulación de Ruido IA (RNNoise)",
+            "Ctrl + Shift + N",
+            "Activa o desactiva la cancelación neuronal de ruido de fondo en vivo.",
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyN),
+        ),
+        (
             "fav_1",
             "Voz Favorita #1",
             "Ctrl + Shift + 1",
@@ -482,6 +538,11 @@ fn handle_global_shortcut(app: &AppHandle, shortcut: &Shortcut) {
         } else if let Ok(st) = state.engine.start_recording() {
             broadcast_status(app, &st);
         }
+    } else if *shortcut == Shortcut::new(cs, Code::KeyN) {
+        let mut c = state.engine.status().cleanup;
+        c.noise_suppression = !c.noise_suppression;
+        let st = state.engine.set_cleanup_config(c);
+        broadcast_status(app, &st);
     } else {
         let idx = if *shortcut == Shortcut::new(cs, Code::Digit1) {
             Some(0)
@@ -555,6 +616,7 @@ pub fn run() {
             stop_engine,
             apply_preset,
             set_dsp_params,
+            set_cleanup_config,
             set_hear_myself,
             set_mic_muted,
             set_volumes,
@@ -567,6 +629,7 @@ pub fn run() {
             list_tts_voices,
             speak_tts,
             list_ai_models,
+            import_ai_model,
             select_ai_model,
             get_overlay_config,
             set_overlay_config,

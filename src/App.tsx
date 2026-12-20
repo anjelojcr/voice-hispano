@@ -27,9 +27,11 @@ import {
   IconRecord,
   IconRefresh,
   IconReset,
+  IconSave,
   IconSearch,
   IconSend,
   IconSettings,
+  IconShield,
   IconSparkles,
   IconStar,
   IconStop,
@@ -42,6 +44,7 @@ import {
 import VoiceWheel from "./VoiceWheel";
 import type {
   AiModelInfo,
+  AudioCleanupConfig,
   AudioDevicesResponse,
   AudioMeterEvent,
   DspParams,
@@ -59,9 +62,18 @@ import type {
 type MainTab = "voices" | "tts" | "recorder" | "soundboard" | "lab" | "ai" | "settings";
 type SettingsSubTab = "audio" | "overlay" | "shortcuts" | "apps" | "updates";
 
-const APP_VERSION = "0.3.2";
+const APP_VERSION = "0.4.0";
 const FAVORITES_KEY = "voicehispano_favs_v1";
 const SIDEBAR_KEY = "voicehispano_sidebar_open_v1";
+const CUSTOM_VOICES_KEY = "voicehispano_custom_voices_v1";
+
+const DEFAULT_CLEANUP: AudioCleanupConfig = {
+  noiseSuppression: true,
+  noiseSuppressionMix: 0.85,
+  echoSuppression: true,
+  echoSuppressionStrength: 0.65,
+  vocalCompressor: true,
+};
 
 const TAB_TITLES: Record<MainTab, string> = {
   voices: "Voces y Efectos",
@@ -142,6 +154,17 @@ function loadFavorites(): string[] {
   }
 }
 
+function loadCustomVoices(): VoicePreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_VOICES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -201,6 +224,8 @@ export default function App() {
   const [selectedMonitor, setSelectedMonitor] = useState("");
 
   const [presets, setPresets] = useState<VoicePreset[]>([]);
+  const [customVoices, setCustomVoices] = useState<VoicePreset[]>(() => loadCustomVoices());
+  const [customVoiceName, setCustomVoiceName] = useState("");
   const [sounds, setSounds] = useState<SoundItem[]>([]);
   const [aiModels, setAiModels] = useState<AiModelInfo[]>([]);
   const [ttsVoices, setTtsVoices] = useState<TtsVoiceInfo[]>([]);
@@ -235,6 +260,7 @@ export default function App() {
     inputPeak: 0,
     outputPeak: 0,
     gateOpen: false,
+    vadProb: 0,
     recording: false,
     recordingSec: 0,
   });
@@ -250,6 +276,7 @@ export default function App() {
     soundboardGain: 0.85,
     activePresetId: "clean",
     dspParams: DEFAULT_DSP,
+    cleanup: DEFAULT_CLEANUP,
     activeAiModel: null,
     aiBackendCompiled: false,
     warning: null,
@@ -276,6 +303,14 @@ export default function App() {
       // Ignore storage failures.
     }
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_VOICES_KEY, JSON.stringify(customVoices));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [customVoices]);
 
   const selectTab = (next: MainTab) => {
     setTab(next);
@@ -478,12 +513,76 @@ export default function App() {
 
   const handleApplyPreset = async (preset: VoicePreset) => {
     setError(null);
+    if (preset.id.startsWith("user_")) {
+      setStatus((prev) => ({ ...prev, activePresetId: preset.id, dspParams: preset.params }));
+      if (!inTauri) return;
+      try {
+        const st = await invoke<EngineStatus>("set_dsp_params", { params: preset.params });
+        setStatus({ ...st, activePresetId: preset.id });
+      } catch (e) {
+        setError(String(e));
+      }
+      return;
+    }
     if (!inTauri) {
       setStatus((prev) => ({ ...prev, activePresetId: preset.id, dspParams: preset.params }));
       return;
     }
     try {
       setStatus(await invoke<EngineStatus>("apply_preset", { presetId: preset.id }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleSaveCustomVoice = () => {
+    const cleanName = customVoiceName.trim();
+    if (!cleanName) {
+      setError("Escribe un nombre para guardar tu voz personalizada.");
+      return;
+    }
+    const id = `user_${Date.now()}`;
+    const created: VoicePreset = {
+      id,
+      name: cleanName,
+      category: "Mis Voces",
+      description: `Voz personalizada creada en VoiceLab (${status.dspParams.pitchSemitones >= 0 ? "+" : ""}${status.dspParams.pitchSemitones.toFixed(1)} st).`,
+      accent: "#ff5e3a",
+      params: { ...status.dspParams, enabled: true },
+    };
+    setCustomVoices((prev) => [created, ...prev]);
+    setCustomVoiceName("");
+    setStatus((prev) => ({ ...prev, activePresetId: id }));
+    setError(null);
+  };
+
+  const handleDeleteCustomVoice = (id: string) => {
+    setCustomVoices((prev) => prev.filter((v) => v.id !== id));
+    setFavorites((prev) => prev.filter((x) => x !== id));
+  };
+
+  const updateCleanup = async (patch: Partial<AudioCleanupConfig>) => {
+    const next: AudioCleanupConfig = { ...status.cleanup, ...patch };
+    setStatus((prev) => ({ ...prev, cleanup: next }));
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("set_cleanup_config", { cleanup: next }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleImportAiModel = async () => {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      const picked = await open({
+        multiple: false,
+        filters: [{ name: "Modelo ONNX", extensions: ["onnx"] }],
+      });
+      if (!picked || Array.isArray(picked)) return;
+      await invoke<AiModelInfo>("import_ai_model", { sourcePath: picked });
+      await refreshAiModels();
     } catch (e) {
       setError(String(e));
     }
@@ -713,14 +812,16 @@ export default function App() {
     setFavorites((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const allPresets = useMemo(() => [...customVoices, ...presets], [customVoices, presets]);
+
   const categories = useMemo(() => {
-    const cats = Array.from(new Set(presets.map((p) => p.category)));
+    const cats = Array.from(new Set(allPresets.map((p) => p.category)));
     return ["Todas", "Favoritas", ...cats];
-  }, [presets]);
+  }, [allPresets]);
 
   const filteredPresets = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return presets.filter((p) => {
+    return allPresets.filter((p) => {
       if (category === "Favoritas" && !favorites.includes(p.id)) return false;
       if (category !== "Todas" && category !== "Favoritas" && p.category !== category) return false;
       if (!q) return true;
@@ -730,23 +831,23 @@ export default function App() {
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [presets, category, favorites, search]);
+  }, [allPresets, category, favorites, search]);
 
   const wheelPresets = useMemo(() => {
     const favList = favorites
-      .map((id) => presets.find((p) => p.id === id))
+      .map((id) => allPresets.find((p) => p.id === id))
       .filter((p): p is VoicePreset => Boolean(p));
     const merged = [...favList];
-    for (const p of presets) {
+    for (const p of allPresets) {
       if (merged.length >= 8) break;
       if (!merged.some((m) => m.id === p.id)) merged.push(p);
     }
     return merged.slice(0, 8);
-  }, [presets, favorites]);
+  }, [allPresets, favorites]);
 
   const activePreset = useMemo(() => {
     return (
-      presets.find((p) => p.id === status.activePresetId) ?? {
+      allPresets.find((p) => p.id === status.activePresetId) ?? {
         id: "custom",
         name: "Personalizada (VoiceLab)",
         category: "VoiceLab",
@@ -755,10 +856,11 @@ export default function App() {
         params: status.dspParams,
       }
     );
-  }, [presets, status.activePresetId, status.dspParams]);
+  }, [allPresets, status.activePresetId, status.dspParams]);
 
   const inPct = Math.min(100, Math.round(meter.inputPeak * 100));
   const outPct = Math.min(100, Math.round(meter.outputPeak * 100));
+  const vadPct = Math.min(100, Math.round(meter.vadProb * 100));
 
   const activeInName = devices.inputs.find((d) => d.id === selectedInput)?.name ?? "Sin micrófono";
   const activeVirtualName =
@@ -810,7 +912,7 @@ export default function App() {
             >
               <IconMic size={17} />
               <span>Voces</span>
-              <span className="vh-nav-badge">{presets.length || 28}</span>
+              <span className="vh-nav-badge">{allPresets.length || 28}</span>
             </button>
             <button
               type="button"
@@ -927,6 +1029,19 @@ export default function App() {
             >
               <IconWheel size={15} />
               <span className="vh-pill-label-hide-sm">Rueda</span>
+            </button>
+            <button
+              type="button"
+              className={`vh-pill-cta ${status.cleanup.noiseSuppression ? "live" : ""}`}
+              onClick={() =>
+                void updateCleanup({ noiseSuppression: !status.cleanup.noiseSuppression })
+              }
+              title="Anulación de ruido IA RNNoise (Ctrl+Shift+N)"
+            >
+              <IconShield size={15} />
+              <span className="vh-pill-label-hide-sm">
+                {status.cleanup.noiseSuppression ? "Ruido IA ON" : "Ruido IA"}
+              </span>
             </button>
             <button
               type="button"
@@ -1135,17 +1250,32 @@ export default function App() {
                         >
                           {getPresetIcon(preset.id, 19)}
                         </div>
-                        <button
-                          type="button"
-                          className={`deck-fav-btn ${isFav ? "fav" : ""}`}
-                          aria-label={isFav ? `Quitar ${preset.name} de favoritas` : `Marcar ${preset.name} como favorita`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFavorite(preset.id);
-                          }}
-                        >
-                          <IconStar size={15} filled={isFav} />
-                        </button>
+                        <div style={{ display: "flex", gap: 4 }}>
+                          {preset.id.startsWith("user_") && (
+                            <button
+                              type="button"
+                              className="deck-fav-btn"
+                              aria-label={`Eliminar ${preset.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteCustomVoice(preset.id);
+                              }}
+                            >
+                              <IconTrash size={14} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`deck-fav-btn ${isFav ? "fav" : ""}`}
+                            aria-label={isFav ? `Quitar ${preset.name} de favoritas` : `Marcar ${preset.name} como favorita`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(preset.id);
+                            }}
+                          >
+                            <IconStar size={15} filled={isFav} />
+                          </button>
+                        </div>
                       </div>
                       <h3 className="deck-card-title">{preset.name}</h3>
                       <p className="deck-card-desc">{preset.description}</p>
@@ -1570,6 +1700,20 @@ export default function App() {
                 </div>
               </div>
 
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", paddingTop: 4 }}>
+                <input
+                  type="text"
+                  className="rec-input"
+                  placeholder="Nombre para guardar esta voz..."
+                  value={customVoiceName}
+                  onChange={(e) => setCustomVoiceName(e.target.value)}
+                />
+                <button type="button" className="btn-primary" onClick={handleSaveCustomVoice}>
+                  <IconSave size={15} />
+                  Guardar como voz personalizada
+                </button>
+              </div>
+
               <div className="lab-group-title">Tono, Doble Voz y Dinámica</div>
               <div className="slider-grid">
                 <div className="studio-fader">
@@ -1825,10 +1969,16 @@ export default function App() {
                       Coloca archivos <code>.onnx</code> propios o de licencia abierta en <code>models/</code> para conversión neuronal local.
                     </p>
                   </div>
-                  <button type="button" className="btn-secondary" onClick={() => void refreshAiModels()}>
-                    <IconRefresh size={14} />
-                    Reescanear carpeta
-                  </button>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button type="button" className="btn-primary" onClick={() => void handleImportAiModel()}>
+                      <IconPlus size={14} />
+                      Importar .onnx
+                    </button>
+                    <button type="button" className="btn-secondary" onClick={() => void refreshAiModels()}>
+                      <IconRefresh size={14} />
+                      Reescanear
+                    </button>
+                  </div>
                 </div>
 
                 <div className="vh-banner info">
@@ -2047,41 +2197,105 @@ export default function App() {
                   <div className="vh-panel">
                     <div className="vh-panel-head">
                       <div>
-                        <h2>Opciones rápidas de monitoreo</h2>
-                        <p>Usa auriculares en tu laptop para evitar acople (eco) con el altavoz.</p>
+                        <h2>Limpieza Acústica IA (Ruido de fondo y Eco)</h2>
+                        <p>
+                          RNNoise neuronal a 48 kHz + supresor de eco/acople + compresor vocal en tiempo real.
+                        </p>
                       </div>
+                      <span className="mini-tag live">Voz IA (VAD): {vadPct}%</span>
                     </div>
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Anulación de Ruido IA (RNNoise)</strong>
+                        <span>Elimina ventiladores, tecleo, tráfico y bulla ambiental (Ctrl+Shift+N).</span>
+                      </div>
+                      <Switch
+                        checked={status.cleanup.noiseSuppression}
+                        label="Anulación de Ruido IA"
+                        onChange={() =>
+                          void updateCleanup({ noiseSuppression: !status.cleanup.noiseSuppression })
+                        }
+                      />
+                    </div>
+
+                    {status.cleanup.noiseSuppression && (
+                      <div className="studio-fader">
+                        <div className="studio-fader-head">
+                          <span>Intensidad de supresión IA</span>
+                          <span>{Math.round(status.cleanup.noiseSuppressionMix * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={status.cleanup.noiseSuppressionMix}
+                          onChange={(e) =>
+                            void updateCleanup({ noiseSuppressionMix: parseFloat(e.target.value) })
+                          }
+                        />
+                      </div>
+                    )}
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Anti-Eco y Anti-Acople</strong>
+                        <span>Atenúa el eco de habitación y el retorno de los altavoces de la laptop.</span>
+                      </div>
+                      <Switch
+                        checked={status.cleanup.echoSuppression}
+                        label="Anti-Eco y Anti-Acople"
+                        onChange={() =>
+                          void updateCleanup({ echoSuppression: !status.cleanup.echoSuppression })
+                        }
+                      />
+                    </div>
+
+                    {status.cleanup.echoSuppression && (
+                      <div className="studio-fader">
+                        <div className="studio-fader-head">
+                          <span>Fuerza Anti-Eco</span>
+                          <span>{Math.round(status.cleanup.echoSuppressionStrength * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={status.cleanup.echoSuppressionStrength}
+                          onChange={(e) =>
+                            void updateCleanup({
+                              echoSuppressionStrength: parseFloat(e.target.value),
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+
+                    <div className="setting-row">
+                      <div>
+                        <strong>Compresor Vocal de Estudio</strong>
+                        <span>Mantiene tu volumen parejo en Zoom, Discord y Meet sin saturar.</span>
+                      </div>
+                      <Switch
+                        checked={status.cleanup.vocalCompressor}
+                        label="Compresor Vocal de Estudio"
+                        onChange={() =>
+                          void updateCleanup({ vocalCompressor: !status.cleanup.vocalCompressor })
+                        }
+                      />
+                    </div>
+
                     <div className="setting-row">
                       <div>
                         <strong>Escucharme (Hear Myself)</strong>
-                        <span>Envía tu voz procesada hacia tus auriculares o altavoces.</span>
+                        <span>Usa auriculares en laptop para cero eco acústico al probar tu voz.</span>
                       </div>
                       <Switch
                         checked={status.hearMyself}
                         label="Escucharme"
                         onChange={() => void toggleHearMyself()}
-                      />
-                    </div>
-                    <div className="setting-row">
-                      <div>
-                        <strong>Efectos DSP activos</strong>
-                        <span>Desactívalo para pasar tu voz normal sin apagar el motor.</span>
-                      </div>
-                      <Switch
-                        checked={status.dspParams.enabled}
-                        label="Efectos DSP activos"
-                        onChange={() => void toggleDspEnabled()}
-                      />
-                    </div>
-                    <div className="setting-row">
-                      <div>
-                        <strong>Silenciar micrófono</strong>
-                        <span>Silencia tu voz pero deja pasar Texto a Voz IA y Soundboard.</span>
-                      </div>
-                      <Switch
-                        checked={status.micMuted}
-                        label="Silenciar micrófono"
-                        onChange={() => void toggleMute()}
                       />
                     </div>
                   </div>

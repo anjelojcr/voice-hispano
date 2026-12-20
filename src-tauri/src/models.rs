@@ -196,6 +196,33 @@ pub struct StopRecordingResult {
     pub saved_sound: Option<SoundItem>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioCleanupConfig {
+    /// Neural RNNoise background noise cancellation (fans, keyboard, street, room chatter).
+    pub noise_suppression: bool,
+    /// Wet intensity of RNNoise suppression (0.0..1.0).
+    pub noise_suppression_mix: f32,
+    /// Acoustic echo / laptop speaker feedback suppressor + room reverb tail gating.
+    pub echo_suppression: bool,
+    /// Echo & feedback suppression aggressiveness (0.0..1.0).
+    pub echo_suppression_strength: f32,
+    /// Smooth studio vocal compressor/leveler for Zoom, Discord and Meet.
+    pub vocal_compressor: bool,
+}
+
+impl Default for AudioCleanupConfig {
+    fn default() -> Self {
+        Self {
+            noise_suppression: true,
+            noise_suppression_mix: 0.85,
+            echo_suppression: true,
+            echo_suppression_strength: 0.65,
+            vocal_compressor: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
@@ -210,6 +237,7 @@ pub struct EngineStatus {
     pub soundboard_gain: f32,
     pub active_preset_id: String,
     pub dsp_params: DspParams,
+    pub cleanup: AudioCleanupConfig,
     pub active_ai_model: Option<String>,
     pub ai_backend_compiled: bool,
     pub warning: Option<String>,
@@ -223,6 +251,7 @@ pub struct AudioMeterEvent {
     pub input_peak: f32,
     pub output_peak: f32,
     pub gate_open: bool,
+    pub vad_prob: f32,
     pub recording: bool,
     pub recording_sec: f32,
 }
