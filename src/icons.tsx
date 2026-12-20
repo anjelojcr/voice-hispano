@@ -318,6 +318,14 @@ export const IconSave = ({ size = 15, className, style }: IconProps) => (
   </svg>
 );
 
+export const IconMusic = ({ size = 20, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <path d="M9 18V5l12-2v13" />
+    <circle cx="6" cy="18" r="3" />
+    <circle cx="18" cy="16" r="3" />
+  </svg>
+);
+
 export function getPresetIcon(presetId: string, size = 20): ReactNode {
   switch (presetId) {
     case "clean":
@@ -325,30 +333,45 @@ export function getPresetIcon(presetId: string, size = 20): ReactNode {
       return <IconMic size={size} />;
     case "broadcaster":
     case "narrator_epic":
+    case "sport_caster":
       return <IconHeadphones size={size} />;
+    case "autotune_trap":
+    case "autotune_pop":
+    case "daft_vocoder":
+    case "choir_harmony":
+      return <IconMusic size={size} />;
     case "trash_mic":
     case "old_phone":
+    case "vintage_1940":
       return <IconVolume size={size} />;
     case "cartoon_high":
     case "drunk_wobble":
+    case "duck_nasal":
       return <IconSmile size={size} />;
     case "anime_bright":
     case "kawaii_chibi":
     case "celestial":
+    case "fairy_elf":
       return <IconSparkles size={size} />;
     case "chipmunk":
     case "glitch_corrupt":
+    case "bad_internet":
+    case "hologram_glitch":
       return <IconZap size={size} />;
     case "giant_deep":
     case "underwater":
     case "elder_sage":
+    case "baritone_cinema":
+    case "fan_voice":
       return <IconWaves size={size} />;
     case "demon":
     case "abyss_monster":
+    case "final_boss":
       return <IconFlame size={size} />;
     case "ghost_ethereal":
     case "dark_whisper":
     case "cave_reverb":
+    case "cursed_doll":
       return <IconGhost size={size} />;
     case "robot_vocoder":
     case "alien_cosmic":
@@ -357,6 +380,8 @@ export function getPresetIcon(presetId: string, size = 20): ReactNode {
     case "radio_megaphone":
     case "stadium_pa":
     case "space_suit":
+    case "police_radio":
+    case "metro_pa":
       return <IconRadio size={size} />;
     case "retro_8bit":
       return <IconCpu size={size} />;

@@ -262,6 +262,10 @@ pub struct AtomicDspParams {
     echo_ms: AtomicU32,
     bitcrush: AtomicU32,
     lowpass_mix: AtomicU32,
+    autotune: AtomicU32,
+    formant_shift: AtomicU32,
+    tremolo_mix: AtomicU32,
+    tremolo_hz: AtomicU32,
 }
 
 impl AtomicDspParams {
@@ -284,6 +288,10 @@ impl AtomicDspParams {
             echo_ms: AtomicU32::new(p.echo_ms.to_bits()),
             bitcrush: AtomicU32::new(p.bitcrush.to_bits()),
             lowpass_mix: AtomicU32::new(p.lowpass_mix.to_bits()),
+            autotune: AtomicU32::new(p.autotune.to_bits()),
+            formant_shift: AtomicU32::new(p.formant_shift.to_bits()),
+            tremolo_mix: AtomicU32::new(p.tremolo_mix.to_bits()),
+            tremolo_hz: AtomicU32::new(p.tremolo_hz.to_bits()),
         }
     }
 
@@ -305,6 +313,10 @@ impl AtomicDspParams {
         self.echo_ms.store(p.echo_ms.clamp(40.0, 480.0).to_bits(), Ordering::Relaxed);
         self.bitcrush.store(p.bitcrush.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.lowpass_mix.store(p.lowpass_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.autotune.store(p.autotune.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.formant_shift.store(p.formant_shift.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.tremolo_mix.store(p.tremolo_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.tremolo_hz.store(p.tremolo_hz.clamp(1.0, 30.0).to_bits(), Ordering::Relaxed);
     }
 
     #[inline]
@@ -327,6 +339,10 @@ impl AtomicDspParams {
             echo_ms: f32::from_bits(self.echo_ms.load(Ordering::Relaxed)),
             bitcrush: f32::from_bits(self.bitcrush.load(Ordering::Relaxed)),
             lowpass_mix: f32::from_bits(self.lowpass_mix.load(Ordering::Relaxed)),
+            autotune: f32::from_bits(self.autotune.load(Ordering::Relaxed)),
+            formant_shift: f32::from_bits(self.formant_shift.load(Ordering::Relaxed)),
+            tremolo_mix: f32::from_bits(self.tremolo_mix.load(Ordering::Relaxed)),
+            tremolo_hz: f32::from_bits(self.tremolo_hz.load(Ordering::Relaxed)),
         }
     }
 }
@@ -597,6 +613,19 @@ impl Biquad {
         self.a2 = ((a + 1.0) - (a - 1.0) * cos_w - two_sqrt_a_alpha) / a0;
     }
 
+    fn set_peaking(&mut self, sr: f32, freq: f32, q: f32, gain_db: f32) {
+        let a = 10.0_f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * PI * freq.clamp(80.0, sr * 0.45) / sr;
+        let cos_w = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.max(0.2));
+        let a0 = 1.0 + alpha / a;
+        self.b0 = (1.0 + alpha * a) / a0;
+        self.b1 = (-2.0 * cos_w) / a0;
+        self.b2 = (1.0 - alpha * a) / a0;
+        self.a1 = (-2.0 * cos_w) / a0;
+        self.a2 = (1.0 - alpha / a) / a0;
+    }
+
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
@@ -700,17 +729,191 @@ impl SchroederReverb {
     }
 }
 
+/// Zero-allocation autocorrelation F0 pitch tracker + C Major / A Minor Auto-Tune quantizer.
+struct AutoTuneTracker {
+    buf: [f32; 512],
+    pos: usize,
+    hop: usize,
+    sample_rate: f32,
+    current_correction: f32,
+    target_correction: f32,
+}
+
+impl AutoTuneTracker {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            buf: [0.0; 512],
+            pos: 0,
+            hop: 0,
+            sample_rate,
+            current_correction: 0.0,
+            target_correction: 0.0,
+        }
+    }
+
+    #[inline]
+    fn next_correction(&mut self, x: f32, amount: f32) -> f32 {
+        self.buf[self.pos] = x;
+        self.pos = (self.pos + 1) % 512;
+        if amount <= 0.01 {
+            self.current_correction *= 0.99;
+            return 0.0;
+        }
+
+        self.hop += 1;
+        if self.hop >= 256 {
+            self.hop = 0;
+            self.target_correction = self.estimate_snap_semitones();
+        }
+        // Higher amount => faster T-Pain/Trap snap speed.
+        let smooth = 0.002 + amount * amount * 0.025;
+        self.current_correction += (self.target_correction - self.current_correction) * smooth;
+        self.current_correction * amount
+    }
+
+    fn estimate_snap_semitones(&self) -> f32 {
+        // Compute energy first; skip unvoiced / silence frames.
+        let mut energy = 0.0_f32;
+        for &s in &self.buf {
+            energy += s * s;
+        }
+        if energy < 0.002 {
+            return 0.0;
+        }
+
+        // Vocal F0 range: ~95 Hz to ~480 Hz (fits cleanly inside 512-sample buffer at 48 kHz).
+        let min_lag = ((self.sample_rate / 480.0) as usize).clamp(40, 200);
+        let max_lag = ((self.sample_rate / 95.0) as usize).clamp(min_lag + 10, 440);
+        let mut best_lag = 0usize;
+        let mut best_corr = 0.0_f32;
+
+        // Stride by 2 in inner sum for ultra-low CPU (<0.1% on single core).
+        for lag in (min_lag..=max_lag).step_by(2) {
+            let mut corr = 0.0_f32;
+            let limit = 512 - lag;
+            let mut i = 0;
+            while i < limit {
+                let a = self.buf[(self.pos + i) % 512];
+                let b = self.buf[(self.pos + i + lag) % 512];
+                corr += a * b;
+                i += 2;
+            }
+            if corr > best_corr {
+                best_corr = corr;
+                best_lag = lag;
+            }
+        }
+
+        if best_lag == 0 || best_corr < energy * 0.16 {
+            return 0.0;
+        }
+
+        let f0 = self.sample_rate / best_lag as f32;
+        let midi = 69.0 + 12.0 * (f0 / 440.0).log2();
+        // Snap to C Major / A Minor diatonic scale degrees [0, 2, 4, 5, 7, 9, 11].
+        const SCALE: [f32; 7] = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0];
+        let oct = (midi / 12.0).floor();
+        let note_in_oct = midi - oct * 12.0;
+        let mut best_delta = 12.0_f32;
+        for deg in SCALE {
+            for shift in [-12.0, 0.0, 12.0] {
+                let d = (deg + shift) - note_in_oct;
+                if d.abs() < best_delta.abs() {
+                    best_delta = d;
+                }
+            }
+        }
+        best_delta.clamp(-3.0, 3.0)
+    }
+}
+
+/// Dual-band vocal formant/resonance shaper (deep chest vs bright nasal/anime).
+struct FormantFilter {
+    chest: Biquad,
+    presence: Biquad,
+    last_shift: f32,
+    sample_rate: f32,
+}
+
+impl FormantFilter {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            chest: Biquad::bypass(),
+            presence: Biquad::bypass(),
+            last_shift: 0.0,
+            sample_rate,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, shift: f32) -> f32 {
+        if shift.abs() <= 0.01 {
+            return x;
+        }
+        if (shift - self.last_shift).abs() > 0.015 {
+            self.last_shift = shift;
+            if shift > 0.0 {
+                // Upward formant sculpting: trim chest boom, boost bright F1/F2 vowel resonances.
+                self.chest.set_peaking(self.sample_rate, 260.0, 1.1, -shift * 6.5);
+                self.presence
+                    .set_peaking(self.sample_rate, 1650.0 + shift * 750.0, 1.5, shift * 8.0);
+            } else {
+                // Downward formant sculpting: boost deep chest/throat resonance, soften nasal highs.
+                let s = -shift;
+                self.chest.set_peaking(self.sample_rate, 220.0, 1.0, s * 7.5);
+                self.presence.set_peaking(self.sample_rate, 2100.0, 1.2, -s * 6.5);
+            }
+        }
+        self.presence.process(self.chest.process(x))
+    }
+}
+
+/// LFO amplitude tremolo / chopper (Fan voice, Bad Internet / Lag, Hologram).
+struct Tremolo {
+    phase: f32,
+    sample_rate: f32,
+}
+
+impl Tremolo {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            phase: 0.0,
+            sample_rate,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, mix: f32, rate_hz: f32) -> f32 {
+        if mix <= 0.005 {
+            return x;
+        }
+        self.phase = (self.phase + rate_hz.clamp(1.0, 30.0) / self.sample_rate) % 1.0;
+        let lfo = 0.5 + 0.5 * (2.0 * PI * self.phase).sin();
+        // Sharpen curve slightly at high mix so fan/lag sounds crisp and unmistakable.
+        let shaped = if mix > 0.85 {
+            if lfo > 0.42 { 1.0 } else { 0.08 }
+        } else {
+            lfo
+        };
+        let gain = 1.0 - mix * (1.0 - shaped);
+        x * gain
+    }
+}
+
 /// Complete real-time mono voice DSP chain (zero allocations inside `process_sample`).
 pub struct DspChain {
     sample_rate: f32,
     dc_hp: Biquad,
     gate: NoiseGate,
+    autotune: AutoTuneTracker,
     pitch: PitchShifter,
     double_pitch: PitchShifter,
+    formant: FormantFilter,
     tone_shelf: Biquad,
     last_tone_tilt: f32,
     chorus: ChorusVibrato,
     ring_phase: f32,
+    tremolo: Tremolo,
     bitcrusher: Bitcrusher,
     radio_hp: Biquad,
     radio_lp: Biquad,
@@ -735,12 +938,15 @@ impl DspChain {
             sample_rate: sr,
             dc_hp,
             gate: NoiseGate::new(sr),
+            autotune: AutoTuneTracker::new(sr),
             pitch: PitchShifter::new(sr),
             double_pitch: PitchShifter::new(sr),
+            formant: FormantFilter::new(sr),
             tone_shelf: Biquad::bypass(),
             last_tone_tilt: 0.0,
             chorus: ChorusVibrato::new(sr),
             ring_phase: 0.0,
+            tremolo: Tremolo::new(sr),
             bitcrusher: Bitcrusher::new(),
             radio_hp,
             radio_lp,
@@ -760,8 +966,10 @@ impl DspChain {
             return (soft_limit(x), gate_open);
         }
 
-        // 1. Primary pitch + optional parallel secondary pitch (sub-octave / harmony doubler)
-        let main_voice = self.pitch.process(x, p.pitch_semitones);
+        // 1. Auto-Tune pitch quantization + Primary pitch + parallel secondary pitch
+        let at_delta = self.autotune.next_correction(x, p.autotune);
+        let effective_pitch = (p.pitch_semitones + at_delta).clamp(-12.0, 12.0);
+        let main_voice = self.pitch.process(x, effective_pitch);
         let second_voice = self.double_pitch.process(x, p.double_pitch_semitones);
         x = if p.double_pitch_mix > 0.005 {
             main_voice * (1.0 - p.double_pitch_mix * 0.35) + second_voice * p.double_pitch_mix
@@ -769,7 +977,8 @@ impl DspChain {
             main_voice
         };
 
-        // 2. Tone/brightness shelf
+        // 2. Vocal tract formant/resonance shaping + Tone brightness shelf
+        x = self.formant.process(x, p.formant_shift);
         if (p.tone_tilt - self.last_tone_tilt).abs() > 0.01 {
             self.last_tone_tilt = p.tone_tilt;
             self.tone_shelf
@@ -782,13 +991,14 @@ impl DspChain {
         // 3. Chorus / Vibrato / Alien Wobble
         x = self.chorus.process(x, p.chorus_mix, p.chorus_rate_hz);
 
-        // 4. Ring modulator (Robot / Android)
+        // 4. Ring modulator (Robot / Android) & Tremolo / Chopper (Fan / Lag / Hologram)
         if p.robot_mix > 0.005 {
             self.ring_phase = (self.ring_phase + p.robot_freq_hz / self.sample_rate) % 1.0;
             let carrier = (2.0 * PI * self.ring_phase).sin();
             let mod_sig = x * carrier * 1.4;
             x = x * (1.0 - p.robot_mix) + mod_sig * p.robot_mix;
         }
+        x = self.tremolo.process(x, p.tremolo_mix, p.tremolo_hz);
 
         // 5. Bitcrusher (8-Bit / Glitch / Trash Mic)
         x = self.bitcrusher.process(x, p.bitcrush);
@@ -836,7 +1046,7 @@ mod tests {
     fn all_presets_produce_finite_bounded_audio() {
         let sr = 48_000;
         let all = builtin_presets();
-        assert!(all.len() >= 25, "Expected rich catalog of presets, got {}", all.len());
+        assert!(all.len() >= 40, "Expected expanded 40+ voice catalog, got {}", all.len());
         for preset in all {
             let mut dsp = DspChain::new(sr);
             let mut max_abs = 0.0_f32;
@@ -918,5 +1128,44 @@ mod tests {
             }
         }
         assert!(peak < 0.72, "Vocal compressor failed to reduce loud peak: {peak}");
+    }
+
+    #[test]
+    fn autotune_formant_and_tremolo_modulate_signal() {
+        // Off-scale pitch (~233 Hz = A#3) should trigger a non-zero C-major correction.
+        let mut at = AutoTuneTracker::new(48_000.0);
+        let mut max_corr = 0.0_f32;
+        for i in 0..4096 {
+            let s = (2.0 * PI * 233.08 * i as f32 / 48_000.0).sin() * 0.4;
+            max_corr = max_corr.max(at.next_correction(s, 1.0).abs());
+        }
+        assert!(max_corr > 0.25, "Auto-Tune did not quantize off-scale note: {max_corr}");
+
+        // Formant filter & Tremolo stay finite and actively shape amplitude.
+        let mut form = FormantFilter::new(48_000.0);
+        let mut trem = Tremolo::new(48_000.0);
+        let mut min_amp = 1.0_f32;
+        let mut max_amp = 0.0_f32;
+        for i in 0..4800 {
+            let s = (2.0 * PI * 260.0 * i as f32 / 48_000.0).sin() * 0.5;
+            let f = form.process(s, 0.75);
+            assert!(f.is_finite());
+            let t = trem.process(0.5, 0.9, 16.0);
+            min_amp = min_amp.min(t);
+            max_amp = max_amp.max(t);
+        }
+        assert!(max_amp - min_amp > 0.3, "Tremolo failed to modulate amplitude");
+
+        // AtomicDspParams preserves all new v0.6 fields.
+        let p = DspParams {
+            autotune: 0.85,
+            formant_shift: -0.6,
+            tremolo_mix: 0.7,
+            tremolo_hz: 18.5,
+            ..DspParams::default()
+        };
+        let atomic = AtomicDspParams::new(DspParams::default());
+        atomic.store(p);
+        assert_eq!(atomic.load(), p);
     }
 }

@@ -48,9 +48,9 @@ import type {
   AudioDevicesResponse,
   AudioMeterEvent,
   DspParams,
+  ElevenLabsStatus,
+  ElevenLabsVoice,
   EngineStatus,
-  FakeYouSessionInfo,
-  FakeYouVoice,
   OverlayConfig,
   RecordingItem,
   ShortcutInfo,
@@ -63,9 +63,9 @@ import type {
 
 type MainTab = "voices" | "tts" | "recorder" | "soundboard" | "lab" | "ai" | "settings";
 type SettingsSubTab = "audio" | "overlay" | "shortcuts" | "apps" | "updates";
-type TtsProvider = "edge" | "fakeyou";
+type TtsProvider = "edge" | "elevenlabs";
 
-const APP_VERSION = "0.5.0";
+const APP_VERSION = "0.6.0";
 const FAVORITES_KEY = "voicehispano_favs_v1";
 const SIDEBAR_KEY = "voicehispano_sidebar_open_v1";
 const CUSTOM_VOICES_KEY = "voicehispano_custom_voices_v1";
@@ -106,6 +106,10 @@ const DEFAULT_DSP: DspParams = {
   echoMs: 210,
   bitcrush: 0,
   lowpassMix: 0,
+  autotune: 0,
+  formantShift: 0,
+  tremoloMix: 0,
+  tremoloHz: 16,
 };
 
 const QUICK_TTS_PHRASES = [
@@ -162,7 +166,11 @@ function loadCustomVoices(): VoicePreset[] {
     const raw = localStorage.getItem(CUSTOM_VOICES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((v: VoicePreset) => ({
+      ...v,
+      params: { ...DEFAULT_DSP, ...(v.params ?? {}) },
+    }));
   } catch {
     return [];
   }
@@ -254,17 +262,14 @@ export default function App() {
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsInfo, setTtsInfo] = useState<string | null>(null);
 
-  // FakeYou community TTS state
-  const [fyVoices, setFyVoices] = useState<FakeYouVoice[]>([]);
-  const [fyLoading, setFyLoading] = useState(false);
-  const [fyLangFilter, setFyLangFilter] = useState<"es" | "en" | "featured" | "all">("es");
-  const [fySearch, setFySearch] = useState("");
-  const [fySelectedToken, setFySelectedToken] = useState("");
-  const [fySession, setFySession] = useState<FakeYouSessionInfo>({ loggedIn: false, username: null });
-  const [fyShowLogin, setFyShowLogin] = useState(false);
-  const [fyUserInput, setFyUserInput] = useState("");
-  const [fyPassInput, setFyPassInput] = useState("");
-  const [fyAuthBusy, setFyAuthBusy] = useState(false);
+  // ElevenLabs official TTS state (API key stays in Rust RAM only)
+  const [elStatus, setElStatus] = useState<ElevenLabsStatus>({ configured: false, voicesCount: 0 });
+  const [elVoices, setElVoices] = useState<ElevenLabsVoice[]>([]);
+  const [elApiKeyInput, setElApiKeyInput] = useState("");
+  const [elModelId, setElModelId] = useState<"eleven_flash_v2_5" | "eleven_multilingual_v2">("eleven_flash_v2_5");
+  const [elSearch, setElSearch] = useState("");
+  const [elSelectedId, setElSelectedId] = useState("");
+  const [elBusy, setElBusy] = useState(false);
 
   // Auto-updater state
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
@@ -390,52 +395,56 @@ export default function App() {
     }
   };
 
-  const loadFakeYouCatalog = async (forceRefresh = false) => {
+  const syncElevenLabsState = async (forceRefresh = false) => {
     if (!inTauri) return;
-    setFyLoading(true);
+    setElBusy(true);
     setError(null);
     try {
-      const [list, sess] = await Promise.all([
-        invoke<FakeYouVoice[]>("fakeyou_list_voices", { forceRefresh }),
-        invoke<FakeYouSessionInfo>("fakeyou_session"),
-      ]);
-      setFyVoices(list);
-      setFySession(sess);
-      if (!fySelectedToken) {
-        const firstEs = list.find((v) => v.langPrimary === "es") ?? list[0];
-        if (firstEs) setFySelectedToken(firstEs.token);
+      const st = await invoke<ElevenLabsStatus>("elevenlabs_status");
+      setElStatus(st);
+      if (st.configured) {
+        const list = await invoke<ElevenLabsVoice[]>("elevenlabs_list_voices", { forceRefresh });
+        setElVoices(list);
+        setElStatus({ configured: true, voicesCount: list.length });
+        if (!elSelectedId && list.length > 0) setElSelectedId(list[0].voiceId);
       }
     } catch (e) {
       setError(String(e));
     } finally {
-      setFyLoading(false);
+      setElBusy(false);
     }
   };
 
-  const handleFakeYouLogin = async () => {
+  const handleElevenLabsConnect = async () => {
     if (!inTauri) return;
-    setFyAuthBusy(true);
+    if (!elApiKeyInput.trim()) {
+      setError("Pega tu API Key de ElevenLabs (sk_...) antes de conectar.");
+      return;
+    }
+    setElBusy(true);
     setError(null);
     try {
-      const sess = await invoke<FakeYouSessionInfo>("fakeyou_login", {
-        usernameOrEmail: fyUserInput,
-        password: fyPassInput,
-      });
-      setFySession(sess);
-      setFyPassInput("");
-      setFyShowLogin(false);
-      setTtsInfo(`Conectado a FakeYou como ${sess.username ?? fyUserInput}.`);
+      const list = await invoke<ElevenLabsVoice[]>("elevenlabs_set_key", { apiKey: elApiKeyInput.trim() });
+      setElApiKeyInput("");
+      setElVoices(list);
+      setElStatus({ configured: true, voicesCount: list.length });
+      if (list.length > 0) setElSelectedId(list[0].voiceId);
+      setTtsInfo(`ElevenLabs conectado (${list.length} voces disponibles en tu cuenta).`);
     } catch (e) {
       setError(String(e));
     } finally {
-      setFyAuthBusy(false);
+      setElBusy(false);
     }
   };
 
-  const handleFakeYouLogout = async () => {
+  const handleElevenLabsDisconnect = async () => {
     if (!inTauri) return;
     try {
-      setFySession(await invoke<FakeYouSessionInfo>("fakeyou_logout"));
+      const st = await invoke<ElevenLabsStatus>("elevenlabs_clear_key");
+      setElStatus(st);
+      setElVoices([]);
+      setElSelectedId("");
+      setTtsInfo("ElevenLabs desconectado (API Key eliminada de la memoria).");
     } catch (e) {
       setError(String(e));
     }
@@ -726,13 +735,14 @@ export default function App() {
     setTtsBusy(true);
     try {
       let res: TtsSpeakResult;
-      if (ttsProvider === "fakeyou") {
-        const chosen = fyVoices.find((v) => v.token === fySelectedToken);
-        setTtsInfo("Enviando a la cola de FakeYou... (suele tardar 4–15 s)");
-        res = await invoke<TtsSpeakResult>("speak_fakeyou", {
+      if (ttsProvider === "elevenlabs") {
+        const chosen = elVoices.find((v) => v.voiceId === elSelectedId);
+        setTtsInfo("Generando audio neuronal con ElevenLabs...");
+        res = await invoke<TtsSpeakResult>("speak_elevenlabs", {
           text: ttsText,
-          modelToken: fySelectedToken,
-          voiceTitle: chosen?.title ?? null,
+          voiceId: elSelectedId,
+          voiceName: chosen?.name ?? null,
+          modelId: elModelId,
           presetId: ttsPresetId === "clean" ? null : ttsPresetId,
           saveToSoundboard,
           fallbackOutput: selectedMonitor || selectedVirtualOut || null,
@@ -940,30 +950,21 @@ export default function App() {
     );
   }, [allPresets, status.activePresetId, status.dspParams]);
 
-  const filteredFakeYouVoices = useMemo(() => {
-    const q = fySearch.trim().toLowerCase();
-    return fyVoices
-      .filter((v) => {
-        if (fyLangFilter === "es" && v.langPrimary !== "es") return false;
-        if (fyLangFilter === "en" && v.langPrimary !== "en") return false;
-        if (fyLangFilter === "featured" && !v.featured) return false;
-        if (!q) return true;
-        return (
-          v.title.toLowerCase().includes(q) ||
-          v.creator.toLowerCase().includes(q) ||
-          v.language.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 80);
-  }, [fyVoices, fyLangFilter, fySearch]);
+  const filteredElevenLabsVoices = useMemo(() => {
+    const q = elSearch.trim().toLowerCase();
+    if (!q) return elVoices;
+    return elVoices.filter(
+      (v) =>
+        v.name.toLowerCase().includes(q) ||
+        v.category.toLowerCase().includes(q) ||
+        v.accent.toLowerCase().includes(q) ||
+        v.description.toLowerCase().includes(q),
+    );
+  }, [elVoices, elSearch]);
 
-  const fySpanishCount = useMemo(
-    () => fyVoices.filter((v) => v.langPrimary === "es").length,
-    [fyVoices],
-  );
-  const selectedFyVoice = useMemo(
-    () => fyVoices.find((v) => v.token === fySelectedToken) ?? null,
-    [fyVoices, fySelectedToken],
+  const selectedElVoice = useMemo(
+    () => elVoices.find((v) => v.voiceId === elSelectedId) ?? null,
+    [elVoices, elSelectedId],
   );
 
   const inPct = Math.min(100, Math.round(meter.inputPeak * 100));
@@ -1397,6 +1398,9 @@ export default function App() {
                           </span>
                         )}
                         {preset.params.doublePitchMix > 0 && <span className="mini-tag">Doble Voz</span>}
+                        {preset.params.autotune > 0 && <span className="mini-tag">Auto-Tune</span>}
+                        {Math.abs(preset.params.formantShift) > 0.1 && <span className="mini-tag">Formante</span>}
+                        {preset.params.tremoloMix > 0 && <span className="mini-tag">Trémolo</span>}
                         {preset.params.chorusMix > 0 && <span className="mini-tag">Chorus</span>}
                         {preset.params.bitcrush > 0 && <span className="mini-tag">8-Bit</span>}
                         {preset.params.echoMix > 0 && <span className="mini-tag">Eco</span>}
@@ -1422,95 +1426,77 @@ export default function App() {
                     onClick={() => setTtsProvider("edge")}
                   >
                     <IconSparkles size={13} />
-                    Edge Neural IA (Instantáneo • 15 voces)
+                    Edge Neural IA (Gratis • {ttsVoices.length || 25} voces)
                   </button>
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={ttsProvider === "fakeyou"}
-                    className={`filter-chip ${ttsProvider === "fakeyou" ? "active" : ""}`}
+                    aria-selected={ttsProvider === "elevenlabs"}
+                    className={`filter-chip ${ttsProvider === "elevenlabs" ? "active" : ""}`}
                     onClick={() => {
-                      setTtsProvider("fakeyou");
-                      if (fyVoices.length === 0 && !fyLoading) {
-                        void loadFakeYouCatalog(false);
+                      setTtsProvider("elevenlabs");
+                      if (!elBusy && elVoices.length === 0) {
+                        void syncElevenLabsState(false);
                       }
                     }}
                   >
                     <IconMessage size={13} />
-                    FakeYou Comunidad ({fyVoices.length > 0 ? `${fyVoices.length} voces` : "3,700+ voces"})
+                    ElevenLabs IA ({elStatus.configured ? `${elVoices.length} voces` : "API Key propia"})
                   </button>
                 </div>
 
-                {ttsProvider === "fakeyou" && (
+                {ttsProvider === "elevenlabs" && elStatus.configured && (
                   <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    {fySession.loggedIn ? (
-                      <>
-                        <span className="mini-tag live">FakeYou: {fySession.username}</span>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => void handleFakeYouLogout()}
-                        >
-                          Cerrar sesión
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => setFyShowLogin((v) => !v)}
-                      >
-                        {fyShowLogin ? "Ocultar login" : "Iniciar sesión FakeYou"}
-                      </button>
-                    )}
+                    <span className="mini-tag live">ElevenLabs conectado</span>
                     <button
                       type="button"
                       className="btn-secondary"
-                      disabled={fyLoading}
-                      onClick={() => void loadFakeYouCatalog(true)}
+                      disabled={elBusy}
+                      onClick={() => void syncElevenLabsState(true)}
                     >
                       <IconRefresh size={14} />
-                      {fyLoading ? "Cargando..." : "Actualizar catálogo"}
+                      {elBusy ? "Cargando..." : "Actualizar voces"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => void handleElevenLabsDisconnect()}
+                    >
+                      Desconectar
                     </button>
                   </div>
                 )}
               </div>
 
-              {ttsProvider === "fakeyou" && fyShowLogin && !fySession.loggedIn && (
+              {ttsProvider === "elevenlabs" && !elStatus.configured && (
                 <div className="vh-panel">
                   <div className="vh-panel-head">
                     <div>
-                      <h2>Conectar tu cuenta gratuita de FakeYou.com</h2>
+                      <h2>Conectar tu API Key de ElevenLabs.io</h2>
                       <p>
-                        FakeYou suele limitar las solicitudes anónimas; iniciar sesión con tu cuenta propia desbloquea la cola TTS (tu contraseña nunca se guarda en disco).
+                        Obtén una API Key gratuita (10,000 caracteres/mes) en{" "}
+                        <strong>elevenlabs.io → Profile → API Keys</strong>. Tu clave vive solo en memoria RAM y nunca se guarda en disco.
                       </p>
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
                     <input
-                      type="text"
-                      className="rec-input"
-                      placeholder="Usuario o correo de FakeYou"
-                      value={fyUserInput}
-                      onChange={(e) => setFyUserInput(e.target.value)}
-                    />
-                    <input
                       type="password"
                       className="rec-input"
-                      placeholder="Contraseña"
-                      value={fyPassInput}
-                      onChange={(e) => setFyPassInput(e.target.value)}
+                      placeholder="Pega tu ElevenLabs xi-api-key (sk_...)"
+                      value={elApiKeyInput}
+                      onChange={(e) => setElApiKeyInput(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !fyAuthBusy) void handleFakeYouLogin();
+                        if (e.key === "Enter" && !elBusy) void handleElevenLabsConnect();
                       }}
                     />
                     <button
                       type="button"
                       className="btn-primary"
-                      disabled={fyAuthBusy}
-                      onClick={() => void handleFakeYouLogin()}
+                      disabled={elBusy}
+                      onClick={() => void handleElevenLabsConnect()}
                     >
-                      {fyAuthBusy ? "Conectando..." : "Conectar cuenta"}
+                      {elBusy ? "Conectando..." : "Conectar ElevenLabs"}
                     </button>
                   </div>
                 </div>
@@ -1521,14 +1507,14 @@ export default function App() {
                   <div className="vh-panel-head">
                     <div>
                       <h2>
-                        {ttsProvider === "fakeyou"
-                          ? `FakeYou TTS${selectedFyVoice ? ` • ${selectedFyVoice.title}` : ""}`
+                        {ttsProvider === "elevenlabs"
+                          ? `ElevenLabs IA${selectedElVoice ? ` • ${selectedElVoice.name}` : ""}`
                           : "Texto a Voz IA (Directo a Zoom / Discord / Meet)"}
                       </h2>
                       <p>
-                        {ttsProvider === "fakeyou"
-                          ? "Genera audio con cualquier voz del catálogo público de FakeYou.com y reprodúcelo directo al micrófono virtual o guárdalo en Soundboard."
-                          : `Escribe cualquier frase y envíala con voces neuronales hispanas + cualquiera de las ${allPresets.length} voces DSP encima.`}
+                        {ttsProvider === "elevenlabs"
+                          ? "Voces ultrarrealistas de tu cuenta ElevenLabs (incluyendo tus voces clonadas o de Voice Library) directo al micrófono virtual o Soundboard."
+                          : `Escribe cualquier frase y envíala con ${ttsVoices.length || 25} voces neuronales hispanas gratis + cualquiera de las ${allPresets.length} voces DSP encima.`}
                       </p>
                     </div>
                     <button
@@ -1544,7 +1530,7 @@ export default function App() {
                   <textarea
                     className="tts-textarea"
                     value={ttsText}
-                    maxLength={ttsProvider === "fakeyou" ? 450 : 600}
+                    maxLength={ttsProvider === "elevenlabs" ? 1000 : 600}
                     placeholder="Escribe aquí lo que quieres decir en la llamada... (Ctrl + Enter para hablar)"
                     onChange={(e) => setTtsText(e.target.value)}
                     onKeyDown={(e) => {
@@ -1588,7 +1574,26 @@ export default function App() {
                       </select>
                     </div>
 
-                    {ttsProvider === "edge" && (
+                    {ttsProvider === "elevenlabs" ? (
+                      <div className="field-col">
+                        <label htmlFor="el-model">Modelo ElevenLabs</label>
+                        <select
+                          id="el-model"
+                          className="vh-select"
+                          value={elModelId}
+                          onChange={(e) =>
+                            setElModelId(
+                              e.target.value === "eleven_multilingual_v2"
+                                ? "eleven_multilingual_v2"
+                                : "eleven_flash_v2_5",
+                            )
+                          }
+                        >
+                          <option value="eleven_flash_v2_5">Flash v2.5 (Ultrarrápido ~75 ms • 32 idiomas)</option>
+                          <option value="eleven_multilingual_v2">Multilingual v2 (Máxima expresividad en español)</option>
+                        </select>
+                      </div>
+                    ) : (
                       <>
                         <div className="studio-fader">
                           <div className="studio-fader-head">
@@ -1636,17 +1641,17 @@ export default function App() {
                       disabled={
                         ttsBusy ||
                         !ttsText.trim() ||
-                        (ttsProvider === "fakeyou" && !fySelectedToken)
+                        (ttsProvider === "elevenlabs" && (!elStatus.configured || !elSelectedId))
                       }
                       onClick={() => void handleSpeakTts(false)}
                     >
                       <IconSend size={15} />
                       {ttsBusy
-                        ? ttsProvider === "fakeyou"
-                          ? "Generando en FakeYou..."
+                        ? ttsProvider === "elevenlabs"
+                          ? "Generando en ElevenLabs..."
                           : "Generando voz IA..."
-                        : ttsProvider === "fakeyou"
-                          ? "Generar y hablar (FakeYou)"
+                        : ttsProvider === "elevenlabs"
+                          ? "Hablar con ElevenLabs"
                           : "Hablar ahora"}
                     </button>
                     <button
@@ -1655,7 +1660,7 @@ export default function App() {
                       disabled={
                         ttsBusy ||
                         !ttsText.trim() ||
-                        (ttsProvider === "fakeyou" && !fySelectedToken)
+                        (ttsProvider === "elevenlabs" && (!elStatus.configured || !elSelectedId))
                       }
                       onClick={() => void handleSpeakTts(true)}
                     >
@@ -1663,7 +1668,7 @@ export default function App() {
                       Hablar y guardar en Soundboard
                     </button>
                     <span style={{ fontSize: 11.5, color: "var(--text-dim)", marginLeft: "auto" }}>
-                      {ttsText.length}/{ttsProvider === "fakeyou" ? 450 : 600} • Ctrl+Enter
+                      {ttsText.length}/{ttsProvider === "elevenlabs" ? 1000 : 600} • Ctrl+Enter
                     </span>
                   </div>
 
@@ -1675,7 +1680,9 @@ export default function App() {
                     <div className="vh-panel-head">
                       <div>
                         <h2>Voces Hispanas IA ({ttsVoices.length})</h2>
-                        <p>Perú, México, España, Argentina, Colombia, Chile, Latino US u Offline.</p>
+                        <p>
+                          Perú, México, España, Argentina, Colombia, Chile, Venezuela, Ecuador, Bolivia, Uruguay, Caribe, Latino US u Offline.
+                        </p>
                       </div>
                     </div>
                     <div className="tts-voice-list">
@@ -1699,83 +1706,66 @@ export default function App() {
                   <div className="vh-panel">
                     <div className="vh-panel-head">
                       <div>
-                        <h2>Catálogo FakeYou ({fyVoices.length})</h2>
-                        <p>Busca entre voces de la comunidad (mostrando hasta 80 coincidencias).</p>
+                        <h2>Tus Voces de ElevenLabs ({elVoices.length})</h2>
+                        <p>Incluye voces oficiales de ElevenLabs y las voces que añadas en tu Voice Library.</p>
                       </div>
                     </div>
 
-                    <div className="search-input-wrap" style={{ maxWidth: "100%" }}>
-                      <IconSearch size={15} />
-                      <input
-                        type="text"
-                        placeholder="Buscar voz (narrador, loquendo, anime, doblaje...)"
-                        value={fySearch}
-                        onChange={(e) => setFySearch(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="chip-row">
-                      <button
-                        type="button"
-                        className={`filter-chip ${fyLangFilter === "es" ? "active" : ""}`}
-                        onClick={() => setFyLangFilter("es")}
-                      >
-                        Español ({fySpanishCount})
-                      </button>
-                      <button
-                        type="button"
-                        className={`filter-chip ${fyLangFilter === "featured" ? "active" : ""}`}
-                        onClick={() => setFyLangFilter("featured")}
-                      >
-                        Destacadas
-                      </button>
-                      <button
-                        type="button"
-                        className={`filter-chip ${fyLangFilter === "en" ? "active" : ""}`}
-                        onClick={() => setFyLangFilter("en")}
-                      >
-                        Inglés
-                      </button>
-                      <button
-                        type="button"
-                        className={`filter-chip ${fyLangFilter === "all" ? "active" : ""}`}
-                        onClick={() => setFyLangFilter("all")}
-                      >
-                        Todas
-                      </button>
-                    </div>
-
-                    {fyLoading ? (
+                    {!elStatus.configured ? (
                       <div className="empty-box">
-                        <IconRefresh size={24} />
-                        <strong>Descargando catálogo de FakeYou...</strong>
-                      </div>
-                    ) : filteredFakeYouVoices.length === 0 ? (
-                      <div className="empty-box">
-                        <strong>Sin coincidencias</strong>
-                        <span>Prueba otro término o cambia el filtro de idioma.</span>
+                        <IconSparkles size={24} />
+                        <strong>API Key pendiente</strong>
+                        <span>Pega tu clave de ElevenLabs arriba para cargar todas tus voces en español y multilingüe.</span>
                       </div>
                     ) : (
-                      <div className="tts-voice-list">
-                        {filteredFakeYouVoices.map((v) => (
-                          <button
-                            key={v.token}
-                            type="button"
-                            className={`tts-voice-btn ${fySelectedToken === v.token ? "active" : ""}`}
-                            onClick={() => setFySelectedToken(v.token)}
-                          >
-                            <strong style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {v.title}
-                            </strong>
-                            <span>
-                              {v.language} • por {v.creator}
-                            </span>
-                            <span style={{ color: "#c4b5fd" }}>
-                              ★ {v.positiveRatings} votos
-                            </span>
-                          </button>
-                        ))}
-                      </div>
+                      <>
+                        <div className="search-input-wrap" style={{ maxWidth: "100%" }}>
+                          <IconSearch size={15} />
+                          <input
+                            type="text"
+                            placeholder="Buscar voz (narrador, español, femenina, clonada...)"
+                            value={elSearch}
+                            onChange={(e) => setElSearch(e.target.value)}
+                          />
+                        </div>
+
+                        {elBusy ? (
+                          <div className="empty-box">
+                            <IconRefresh size={24} />
+                            <strong>Cargando voces desde ElevenLabs...</strong>
+                          </div>
+                        ) : filteredElevenLabsVoices.length === 0 ? (
+                          <div className="empty-box">
+                            <strong>Sin coincidencias</strong>
+                            <span>Prueba otro término o pulsa «Actualizar voces».</span>
+                          </div>
+                        ) : (
+                          <div className="tts-voice-list">
+                            {filteredElevenLabsVoices.map((v) => (
+                              <button
+                                key={v.voiceId}
+                                type="button"
+                                className={`tts-voice-btn ${elSelectedId === v.voiceId ? "active" : ""}`}
+                                onClick={() => setElSelectedId(v.voiceId)}
+                              >
+                                <strong style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {v.name}
+                                </strong>
+                                <span>
+                                  {v.category}
+                                  {v.gender ? ` • ${v.gender}` : ""}
+                                  {v.accent ? ` • ${v.accent}` : ""}
+                                </span>
+                                {v.description && (
+                                  <span style={{ color: "#c4b5fd", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                    {v.description}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -1995,13 +1985,13 @@ export default function App() {
             </div>
           )}
 
-          {/* ==================== TAB: VOICELAB (EXPANDED 15 DSP CONTROLS) ==================== */}
+          {/* ==================== TAB: VOICELAB (EXPANDED 19 DSP CONTROLS) ==================== */}
           {tab === "lab" && (
             <div className="vh-panel">
               <div className="vh-panel-head">
                 <div>
-                  <h2>VoiceLab — Consola DSP Pro (15 Parámetros)</h2>
-                  <p>Combina doble pitch, chorus/vibrato, eco, bitcrusher 8-bit, filtros y reverb en tiempo real.</p>
+                  <h2>VoiceLab — Consola DSP Pro (19 Parámetros)</h2>
+                  <p>Combina Auto-Tune, formantes vocales, trémolo/ventilador, doble pitch, chorus, eco, bitcrusher 8-bit y reverb en tiempo real.</p>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
@@ -2103,6 +2093,37 @@ export default function App() {
                 </div>
                 <div className="studio-fader">
                   <div className="studio-fader-head">
+                    <span>Auto-Tune (Cuantizador C/Am)</span>
+                    <span>{Math.round(status.dspParams.autotune * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.autotune}
+                    onChange={(e) => void updateDsp({ autotune: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Formante / Resonancia Vocal</span>
+                    <span>
+                      {status.dspParams.formantShift > 0 ? "+" : ""}
+                      {Math.round(status.dspParams.formantShift * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={status.dspParams.formantShift}
+                    onChange={(e) => void updateDsp({ formantShift: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
                     <span>Puerta de Ruido (Gate)</span>
                     <span>{Math.round(status.dspParams.gateThresholdDb)} dB</span>
                   </div>
@@ -2173,6 +2194,34 @@ export default function App() {
                     step={10}
                     value={status.dspParams.echoMs}
                     onChange={(e) => void updateDsp({ echoMs: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Trémolo / Ventilador (Mix)</span>
+                    <span>{Math.round(status.dspParams.tremoloMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.tremoloMix}
+                    onChange={(e) => void updateDsp({ tremoloMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Velocidad Trémolo / Chopper</span>
+                    <span>{status.dspParams.tremoloHz.toFixed(1)} Hz</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={30}
+                    step={0.5}
+                    value={status.dspParams.tremoloHz}
+                    onChange={(e) => void updateDsp({ tremoloHz: parseFloat(e.target.value) })}
                   />
                 </div>
                 <div className="studio-fader">
@@ -2309,7 +2358,7 @@ export default function App() {
                     <IconCpu size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
                     {status.aiBackendCompiled
                       ? "Backend ONNX DirectML compilado."
-                      : "Motor DSP pro activo (28 voces clean-room) • Ranura ONNX preparada (--features ai-onnx). Por derechos de autor no se extraen ni redistribuyen pesos propietarios."}
+                      : `Motor DSP pro activo (${presets.length || 44} voces clean-room) • Ranura ONNX preparada (--features ai-onnx). Por derechos de autor no se extraen ni redistribuyen pesos propietarios.`}
                   </span>
                 </div>
 

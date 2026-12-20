@@ -30,6 +30,10 @@ export interface DspParams {
   echoMs: number;
   bitcrush: number;
   lowpassMix: number;
+  autotune: number;
+  formantShift: number;
+  tremoloMix: number;
+  tremoloHz: number;
 }
 
 export interface VoicePreset {
@@ -73,20 +77,18 @@ export interface TtsSpeakResult {
   savedSound: SoundItem | null;
 }
 
-export interface FakeYouVoice {
-  token: string;
-  title: string;
-  language: string;
-  langPrimary: string;
-  creator: string;
-  positiveRatings: number;
-  totalRatings: number;
-  featured: boolean;
+export interface ElevenLabsVoice {
+  voiceId: string;
+  name: string;
+  category: string;
+  accent: string;
+  gender: string;
+  description: string;
 }
 
-export interface FakeYouSessionInfo {
-  loggedIn: boolean;
-  username: string | null;
+export interface ElevenLabsStatus {
+  configured: boolean;
+  voicesCount: number;
 }
 
 export interface OverlayConfig {

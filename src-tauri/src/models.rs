@@ -63,6 +63,18 @@ pub struct DspParams {
     /// Deep muffled low-pass filter mix for underwater/wall/space helmet (0.0..1.0).
     #[serde(default)]
     pub lowpass_mix: f32,
+    /// Real-time Auto-Tune pitch quantization intensity (0.0 = off, 1.0 = snappy Trap/Pop lock).
+    #[serde(default)]
+    pub autotune: f32,
+    /// Vocal tract formant/resonance shift (-1.0 deep baritone/giant to +1.0 bright nasal/anime).
+    #[serde(default)]
+    pub formant_shift: f32,
+    /// Amplitude tremolo / chopper mix for fan voice, lag, hologram (0.0..1.0).
+    #[serde(default)]
+    pub tremolo_mix: f32,
+    /// Tremolo / chopper rate in Hz (1.0..30.0).
+    #[serde(default = "default_tremolo_hz")]
+    pub tremolo_hz: f32,
 }
 
 fn default_chorus_rate() -> f32 {
@@ -71,6 +83,10 @@ fn default_chorus_rate() -> f32 {
 
 fn default_echo_ms() -> f32 {
     210.0
+}
+
+fn default_tremolo_hz() -> f32 {
+    16.0
 }
 
 impl Default for DspParams {
@@ -93,6 +109,10 @@ impl Default for DspParams {
             echo_ms: 210.0,
             bitcrush: 0.0,
             lowpass_mix: 0.0,
+            autotune: 0.0,
+            formant_shift: 0.0,
+            tremolo_mix: 0.0,
+            tremolo_hz: 16.0,
         }
     }
 }
@@ -150,22 +170,20 @@ pub struct TtsSpeakResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FakeYouVoice {
-    pub token: String,
-    pub title: String,
-    pub language: String,
-    pub lang_primary: String,
-    pub creator: String,
-    pub positive_ratings: u64,
-    pub total_ratings: u64,
-    pub featured: bool,
+pub struct ElevenLabsVoice {
+    pub voice_id: String,
+    pub name: String,
+    pub category: String,
+    pub accent: String,
+    pub gender: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FakeYouSessionInfo {
-    pub logged_in: bool,
-    pub username: Option<String>,
+pub struct ElevenLabsStatus {
+    pub configured: bool,
+    pub voices_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -294,7 +312,7 @@ fn preset(
     }
 }
 
-/// 28 original clean-room DSP voices covering Studio, Characters, Horror, Sci-Fi, Devices & Retro/Memes.
+/// 44 original clean-room DSP voices covering Studio, Musical, Characters, Horror, Sci-Fi, Devices & Retro/Memes.
 pub fn builtin_presets() -> Vec<VoicePreset> {
     let base = DspParams::default();
     vec![
@@ -345,11 +363,29 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
             DspParams {
                 pitch_semitones: -3.5,
                 tone_tilt: -0.5,
+                formant_shift: -0.65,
                 drive: 0.16,
                 reverb_mix: 0.24,
                 double_pitch_semitones: -12.0,
                 double_pitch_mix: 0.22,
                 gate_threshold_db: -58.0,
+                ..base
+            },
+        ),
+        preset(
+            "sport_caster",
+            "Narrador Deportivo",
+            "Estudio",
+            "Presencia intensa de cabina de transmisión con eco de estadio sutil.",
+            "#22c55e",
+            DspParams {
+                tone_tilt: 0.42,
+                formant_shift: 0.22,
+                drive: 0.2,
+                reverb_mix: 0.18,
+                echo_mix: 0.12,
+                echo_ms: 140.0,
+                gate_threshold_db: -56.0,
                 ..base
             },
         ),
@@ -365,6 +401,77 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
                 drive: 0.92,
                 bitcrush: 0.58,
                 gate_threshold_db: -52.0,
+                ..base
+            },
+        ),
+        // ==================== MUSICAL / AUTO-TUNE ====================
+        preset(
+            "autotune_trap",
+            "Auto-Tune Trap",
+            "Musical",
+            "Cuantizador de notas en tiempo real al estilo cantante urbano / trap.",
+            "#a855f7",
+            DspParams {
+                autotune: 0.95,
+                tone_tilt: 0.35,
+                formant_shift: 0.15,
+                reverb_mix: 0.24,
+                echo_mix: 0.14,
+                echo_ms: 190.0,
+                gate_threshold_db: -58.0,
+                ..base
+            },
+        ),
+        preset(
+            "autotune_pop",
+            "Pop Star / Cantante",
+            "Musical",
+            "Afinación vocal melódica suave con brillo de estudio y chorus estéreo.",
+            "#ec4899",
+            DspParams {
+                autotune: 0.68,
+                tone_tilt: 0.4,
+                chorus_mix: 0.28,
+                chorus_rate_hz: 1.2,
+                reverb_mix: 0.3,
+                echo_mix: 0.16,
+                echo_ms: 210.0,
+                gate_threshold_db: -58.0,
+                ..base
+            },
+        ),
+        preset(
+            "daft_vocoder",
+            "Robot Melódico",
+            "Musical",
+            "Auto-Tune estricto + modulación electrónica estilo dúo francés.",
+            "#06b6d4",
+            DspParams {
+                autotune: 1.0,
+                tone_tilt: 0.3,
+                robot_freq_hz: 130.0,
+                robot_mix: 0.45,
+                chorus_mix: 0.35,
+                chorus_rate_hz: 2.0,
+                reverb_mix: 0.2,
+                gate_threshold_db: -56.0,
+                ..base
+            },
+        ),
+        preset(
+            "choir_harmony",
+            "Coro Armónico",
+            "Musical",
+            "Auto-Tune + armonía paralela (+4 st) con reverberación de catedral.",
+            "#f59e0b",
+            DspParams {
+                autotune: 0.72,
+                double_pitch_semitones: 4.0,
+                double_pitch_mix: 0.44,
+                chorus_mix: 0.48,
+                chorus_rate_hz: 1.0,
+                reverb_mix: 0.56,
+                gate_threshold_db: -58.0,
                 ..base
             },
         ),
@@ -388,11 +495,12 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
             "anime_bright",
             "Voz Aguda / Anime",
             "Personajes",
-            "Subida de pitch limpia (+4 st) con brillo suave y aire ligero.",
+            "Subida de pitch limpia (+4 st) con formantes esculpidos y brillo suave.",
             "#ec4899",
             DspParams {
                 pitch_semitones: 4.0,
                 tone_tilt: 0.48,
+                formant_shift: 0.65,
                 chorus_mix: 0.14,
                 chorus_rate_hz: 1.4,
                 reverb_mix: 0.09,
@@ -404,15 +512,69 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
             "kawaii_chibi",
             "Chibi / Mini",
             "Personajes",
-            "Voz diminuta y brillante (+6.5 st) con chispa armónica.",
+            "Voz diminuta y brillante (+6.5 st) con formante alto y chispa armónica.",
             "#f472b6",
             DspParams {
                 pitch_semitones: 6.5,
                 tone_tilt: 0.78,
+                formant_shift: 0.88,
                 double_pitch_semitones: 12.0,
                 double_pitch_mix: 0.15,
                 echo_mix: 0.12,
                 echo_ms: 95.0,
+                gate_threshold_db: -58.0,
+                ..base
+            },
+        ),
+        preset(
+            "duck_nasal",
+            "Pato / Nasal",
+            "Personajes",
+            "Resonancia nasal extrema de caricatura cómica con ataque rápido.",
+            "#fbbf24",
+            DspParams {
+                pitch_semitones: 3.5,
+                tone_tilt: 0.55,
+                formant_shift: 1.0,
+                drive: 0.24,
+                radio_mix: 0.28,
+                gate_threshold_db: -56.0,
+                ..base
+            },
+        ),
+        preset(
+            "fairy_elf",
+            "Hada / Duende",
+            "Personajes",
+            "Voz mágica aguda con armonía brillante (+12 st) y eco de cristal.",
+            "#34d399",
+            DspParams {
+                pitch_semitones: 7.0,
+                tone_tilt: 0.65,
+                formant_shift: 0.75,
+                double_pitch_semitones: 12.0,
+                double_pitch_mix: 0.22,
+                chorus_mix: 0.35,
+                chorus_rate_hz: 2.4,
+                echo_mix: 0.28,
+                echo_ms: 170.0,
+                reverb_mix: 0.42,
+                gate_threshold_db: -58.0,
+                ..base
+            },
+        ),
+        preset(
+            "baritone_cinema",
+            "Barítono de Cine",
+            "Personajes",
+            "Voz masculina grave y natural con formante de pecho profundo.",
+            "#4f46e5",
+            DspParams {
+                pitch_semitones: -2.5,
+                tone_tilt: -0.35,
+                formant_shift: -0.78,
+                drive: 0.1,
+                reverb_mix: 0.08,
                 gate_threshold_db: -58.0,
                 ..base
             },
@@ -491,11 +653,12 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
             "demon",
             "Demonio / Titán",
             "Terror",
-            "Subgrave infernal con octava abajo, saturación y eco oscuro.",
+            "Subgrave infernal con octava abajo, formante cavernoso y eco oscuro.",
             "#f43f5e",
             DspParams {
                 pitch_semitones: -7.0,
                 tone_tilt: -0.8,
+                formant_shift: -0.95,
                 robot_freq_hz: 42.0,
                 robot_mix: 0.18,
                 drive: 0.48,
@@ -503,6 +666,45 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
                 double_pitch_semitones: -12.0,
                 double_pitch_mix: 0.42,
                 gate_threshold_db: -55.0,
+                ..base
+            },
+        ),
+        preset(
+            "final_boss",
+            "Jefe Final / Overlord",
+            "Terror",
+            "Presencia imponente de villano épico con sub-octava y eco monumental.",
+            "#dc2626",
+            DspParams {
+                pitch_semitones: -6.0,
+                tone_tilt: -0.55,
+                formant_shift: -1.0,
+                double_pitch_semitones: -12.0,
+                double_pitch_mix: 0.5,
+                drive: 0.32,
+                echo_mix: 0.34,
+                echo_ms: 245.0,
+                reverb_mix: 0.54,
+                gate_threshold_db: -55.0,
+                ..base
+            },
+        ),
+        preset(
+            "cursed_doll",
+            "Muñeco Maldito",
+            "Terror",
+            "Voz infantil inquietante con chorus lento y reverberación de pasillo.",
+            "#e11d48",
+            DspParams {
+                pitch_semitones: 5.0,
+                tone_tilt: 0.3,
+                formant_shift: 0.7,
+                chorus_mix: 0.48,
+                chorus_rate_hz: 2.1,
+                echo_mix: 0.32,
+                echo_ms: 260.0,
+                reverb_mix: 0.52,
+                gate_threshold_db: -57.0,
                 ..base
             },
         ),
@@ -635,6 +837,25 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
                 ..base
             },
         ),
+        preset(
+            "hologram_glitch",
+            "Holograma Interferido",
+            "Sci-Fi",
+            "Proyección holográfica con parpadeo de señal y chorus espacial.",
+            "#38bdf8",
+            DspParams {
+                tone_tilt: 0.45,
+                radio_mix: 0.55,
+                chorus_mix: 0.45,
+                chorus_rate_hz: 4.5,
+                tremolo_mix: 0.65,
+                tremolo_hz: 13.5,
+                echo_mix: 0.24,
+                echo_ms: 110.0,
+                gate_threshold_db: -55.0,
+                ..base
+            },
+        ),
         // ==================== DISPOSITIVOS ====================
         preset(
             "radio_megaphone",
@@ -648,6 +869,58 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
                 drive: 0.55,
                 reverb_mix: 0.05,
                 gate_threshold_db: -54.0,
+                ..base
+            },
+        ),
+        preset(
+            "police_radio",
+            "Radio Policial",
+            "Dispositivos",
+            "Transmisión táctica con corte agudo y rebote metálico corto.",
+            "#3b82f6",
+            DspParams {
+                tone_tilt: 0.35,
+                formant_shift: 0.55,
+                radio_mix: 1.0,
+                drive: 0.48,
+                echo_mix: 0.16,
+                echo_ms: 68.0,
+                gate_threshold_db: -54.0,
+                ..base
+            },
+        ),
+        preset(
+            "vintage_1940",
+            "Radio Vintage 1940",
+            "Dispositivos",
+            "Emisión clásica de radio AM retro con textura cálida de válvulas.",
+            "#d97706",
+            DspParams {
+                tone_tilt: 0.2,
+                formant_shift: 0.42,
+                radio_mix: 0.94,
+                drive: 0.32,
+                bitcrush: 0.22,
+                reverb_mix: 0.1,
+                gate_threshold_db: -55.0,
+                ..base
+            },
+        ),
+        preset(
+            "metro_pa",
+            "Anuncio de Metro",
+            "Dispositivos",
+            "Altavoz de estación subterránea con eco de túnel y megafonía.",
+            "#94a3b8",
+            DspParams {
+                tone_tilt: 0.3,
+                formant_shift: 0.38,
+                radio_mix: 0.82,
+                drive: 0.28,
+                echo_mix: 0.46,
+                echo_ms: 265.0,
+                reverb_mix: 0.64,
+                gate_threshold_db: -55.0,
                 ..base
             },
         ),
@@ -701,6 +974,36 @@ pub fn builtin_presets() -> Vec<VoicePreset> {
             },
         ),
         // ==================== RETRO & MEMES ====================
+        preset(
+            "fan_voice",
+            "Voz de Ventilador",
+            "Retro & Memes",
+            "Clásico efecto hablando frente a las aspas de un ventilador.",
+            "#2dd4bf",
+            DspParams {
+                tremolo_mix: 0.9,
+                tremolo_hz: 19.5,
+                tone_tilt: 0.15,
+                reverb_mix: 0.06,
+                gate_threshold_db: -58.0,
+                ..base
+            },
+        ),
+        preset(
+            "bad_internet",
+            "Mal Internet / Lag",
+            "Retro & Memes",
+            "Broma clásica de llamada cortada con ping de 999 ms.",
+            "#ef4444",
+            DspParams {
+                tremolo_mix: 0.96,
+                tremolo_hz: 9.2,
+                bitcrush: 0.66,
+                radio_mix: 0.45,
+                gate_threshold_db: -54.0,
+                ..base
+            },
+        ),
         preset(
             "retro_8bit",
             "Consola 8-Bit",
