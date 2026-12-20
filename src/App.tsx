@@ -1,0 +1,1708 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+import {
+  BrandMark,
+  getPresetIcon,
+  IconBell,
+  IconCpu,
+  IconDownload,
+  IconEar,
+  IconFlask,
+  IconHeadphones,
+  IconMessage,
+  IconMic,
+  IconMicOff,
+  IconPlay,
+  IconPlus,
+  IconPower,
+  IconRefresh,
+  IconReset,
+  IconSearch,
+  IconSend,
+  IconSettings,
+  IconSliders,
+  IconSparkles,
+  IconStar,
+  IconStop,
+  IconTrash,
+  IconVideo,
+  IconVolume,
+  IconZap,
+} from "./icons";
+import type {
+  AiModelInfo,
+  AudioDevicesResponse,
+  AudioMeterEvent,
+  DspParams,
+  EngineStatus,
+  SoundItem,
+  TtsSpeakResult,
+  TtsVoiceInfo,
+  VoicePreset,
+} from "./types";
+
+type MainTab = "voices" | "tts" | "soundboard" | "lab" | "ai" | "settings";
+type SettingsSubTab = "audio" | "apps" | "updates";
+
+const APP_VERSION = "0.2.0";
+const FAVORITES_KEY = "voicehispano_favs_v1";
+
+const DEFAULT_DSP: DspParams = {
+  enabled: true,
+  pitchSemitones: 0,
+  toneTilt: 0,
+  radioMix: 0,
+  robotFreqHz: 90,
+  robotMix: 0,
+  drive: 0,
+  reverbMix: 0,
+  gateThresholdDb: -65,
+};
+
+const QUICK_TTS_PHRASES = [
+  "¡Hola a todos! ¿Me escuchan bien en la llamada?",
+  "Un momento por favor, ya regreso al micrófono.",
+  "¡Buena partida equipo, nos vemos en la siguiente!",
+  "Atención tripulación, iniciando transmisión en vivo.",
+];
+
+const GITHUB_ECOSYSTEM = [
+  {
+    name: "w-okada / voice-changer",
+    tag: "RVC v2 / ONNX en tiempo real",
+    url: "github.com/w-okada/voice-changer",
+    desc: "El cliente open-source más usado para voces de personajes con modelos RVC (.pth/.onnx) en GPU para Discord, Zoom y Meet.",
+  },
+  {
+    name: "IAHispano / Applio",
+    tag: "Entrenamiento RVC Hispano",
+    url: "github.com/IAHispano/Applio",
+    desc: "Herramienta open-source con gran comunidad en español para entrenar tus propios modelos de voz RVC y exportarlos a .onnx.",
+  },
+  {
+    name: "Plachtaa / seed-vc",
+    tag: "Zero-Shot (~300 ms)",
+    url: "github.com/Plachtaa/seed-vc",
+    desc: "Conversión de voz en tiempo real usando solo un audio corto de referencia sin entrenar modelos pesados.",
+  },
+  {
+    name: "Jaivardhan7773 / openvox",
+    tag: "Rust + Tauri + ONNX",
+    url: "github.com/Jaivardhan7773/openvox",
+    desc: "Proyecto hermano en Rust + Tauri con integración ONNX/DirectML y soundboard local.",
+  },
+];
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function loadFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return ["clean", "broadcaster", "giant_deep"];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return ["clean", "broadcaster", "giant_deep"];
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function Switch({
+  checked,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`vh-switch ${checked ? "on" : ""}`}
+      onClick={onChange}
+    >
+      <span />
+    </button>
+  );
+}
+
+export default function App() {
+  const inTauri = useMemo(() => isTauriRuntime(), []);
+  const [tab, setTab] = useState<MainTab>("voices");
+  const [settingsTab, setSettingsTab] = useState<SettingsSubTab>("audio");
+  const [category, setCategory] = useState("Todas");
+  const [search, setSearch] = useState("");
+  const [favorites, setFavorites] = useState<string[]>(() => loadFavorites());
+
+  const [devices, setDevices] = useState<AudioDevicesResponse>({ inputs: [], outputs: [] });
+  const [selectedInput, setSelectedInput] = useState("");
+  const [selectedVirtualOut, setSelectedVirtualOut] = useState("");
+  const [selectedMonitor, setSelectedMonitor] = useState("");
+
+  const [presets, setPresets] = useState<VoicePreset[]>([]);
+  const [sounds, setSounds] = useState<SoundItem[]>([]);
+  const [aiModels, setAiModels] = useState<AiModelInfo[]>([]);
+  const [ttsVoices, setTtsVoices] = useState<TtsVoiceInfo[]>([]);
+
+  // TTS composer state
+  const [ttsText, setTtsText] = useState("¡Hola equipo! Probando la voz de texto a voz en VoiceHispano.");
+  const [ttsVoiceId, setTtsVoiceId] = useState("es-PE-AlexNeural");
+  const [ttsPresetId, setTtsPresetId] = useState("clean");
+  const [ttsRate, setTtsRate] = useState(0);
+  const [ttsPitch, setTtsPitch] = useState(0);
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [ttsInfo, setTtsInfo] = useState<string | null>(null);
+
+  // Auto-updater state
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string>("Listo para comprobar actualizaciones en GitHub Releases.");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const [meter, setMeter] = useState<AudioMeterEvent>({
+    inputPeak: 0,
+    outputPeak: 0,
+    gateOpen: false,
+  });
+  const [status, setStatus] = useState<EngineStatus>({
+    running: false,
+    inputDevice: null,
+    virtualOutputDevice: null,
+    monitorDevice: null,
+    sampleRate: 48000,
+    hearMyself: true,
+    micMuted: false,
+    micGain: 1,
+    soundboardGain: 0.85,
+    activePresetId: "clean",
+    dspParams: DEFAULT_DSP,
+    activeAiModel: null,
+    aiBackendCompiled: false,
+    warning: null,
+  });
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [favorites]);
+
+  const refreshDevices = async () => {
+    if (!inTauri) return;
+    try {
+      const res = await invoke<AudioDevicesResponse>("list_audio_devices");
+      setDevices(res);
+      if (!selectedInput && res.inputs.length > 0) {
+        const physical =
+          res.inputs.find((d) => !d.isVirtual && d.isDefault) ??
+          res.inputs.find((d) => !d.isVirtual) ??
+          res.inputs[0];
+        setSelectedInput(physical.id);
+      }
+      if (!selectedMonitor && res.outputs.length > 0) {
+        const mon =
+          res.outputs.find((d) => !d.isVirtual && d.isDefault) ??
+          res.outputs.find((d) => !d.isVirtual) ??
+          res.outputs[0];
+        setSelectedMonitor(mon ? mon.id : "");
+      }
+      if (!selectedVirtualOut && res.outputs.length > 0) {
+        // Prefer VB-Audio Cable if present; otherwise pick a virtual device or let laptop users test via Monitor directly.
+        const vb = res.outputs.find((d) => d.name.toLowerCase().includes("cable"));
+        const anyVirtual = res.outputs.find((d) => d.isVirtual);
+        setSelectedVirtualOut(vb?.id ?? anyVirtual?.id ?? "");
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const refreshAiModels = async () => {
+    if (!inTauri) return;
+    try {
+      setAiModels(await invoke<AiModelInfo[]>("list_ai_models"));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const checkForUpdates = async (silent = false) => {
+    if (!inTauri) {
+      if (!silent) setUpdateMsg("Las actualizaciones automáticas funcionan en la app instalada de escritorio.");
+      return;
+    }
+    setCheckingUpdate(true);
+    if (!silent) setUpdateMsg("Buscando nuevas versiones en GitHub...");
+    try {
+      const upd = await check();
+      if (upd) {
+        setAvailableUpdate(upd);
+        setUpdateMsg(`Nueva versión disponible: v${upd.version} (${upd.date ?? "reciente"}).`);
+      } else {
+        setAvailableUpdate(null);
+        if (!silent) setUpdateMsg(`Ya tienes la última versión (v${APP_VERSION}).`);
+      }
+    } catch (e) {
+      if (!silent) {
+        setUpdateMsg(`No se pudo comprobar actualizaciones aún (${String(e)}).`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const installUpdateNow = async () => {
+    if (!availableUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateMsg(`Descargando e instalando VoiceHispano v${availableUpdate.version}...`);
+    try {
+      await availableUpdate.downloadAndInstall();
+      setUpdateMsg("Actualización instalada. Reiniciando VoiceHispano...");
+      await relaunch();
+    } catch (e) {
+      setError(`Error instalando actualización: ${String(e)}`);
+      setInstallingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!inTauri) return;
+    void (async () => {
+      try {
+        const [p, s, st, voices] = await Promise.all([
+          invoke<VoicePreset[]>("get_presets"),
+          invoke<SoundItem[]>("list_sounds"),
+          invoke<EngineStatus>("get_engine_status"),
+          invoke<TtsVoiceInfo[]>("list_tts_voices"),
+        ]);
+        setPresets(p);
+        setSounds(s);
+        setStatus(st);
+        setTtsVoices(voices);
+        await refreshDevices();
+        await refreshAiModels();
+        void checkForUpdates(true);
+      } catch (e) {
+        setError(String(e));
+      }
+    })();
+
+    let unlisten: (() => void) | undefined;
+    void listen<AudioMeterEvent>("audio-meter", (ev) => {
+      setMeter(ev.payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [inTauri]);
+
+  const toggleEngine = async () => {
+    if (!inTauri) {
+      setError("Inicia la app nativa con 'npm run tauri dev' para activar el motor WASAPI.");
+      return;
+    }
+    setError(null);
+    try {
+      if (status.running) {
+        setStatus(await invoke<EngineStatus>("stop_engine"));
+      } else {
+        if (!selectedInput) {
+          setTab("settings");
+          setSettingsTab("audio");
+          setError("Selecciona tu micrófono físico en Ajustes → Audio.");
+          return;
+        }
+        setStatus(
+          await invoke<EngineStatus>("start_engine", {
+            inputDevice: selectedInput,
+            virtualOutputDevice: selectedVirtualOut || null,
+            monitorDevice: selectedMonitor || null,
+          }),
+        );
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleApplyPreset = async (preset: VoicePreset) => {
+    setError(null);
+    if (!inTauri) {
+      setStatus((prev) => ({ ...prev, activePresetId: preset.id, dspParams: preset.params }));
+      return;
+    }
+    try {
+      setStatus(await invoke<EngineStatus>("apply_preset", { presetId: preset.id }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const updateDsp = async (patch: Partial<DspParams>) => {
+    const next: DspParams = { ...status.dspParams, ...patch };
+    setStatus((prev) => ({ ...prev, activePresetId: "custom", dspParams: next }));
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("set_dsp_params", { params: next }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const toggleDspEnabled = async () => {
+    const next: DspParams = { ...status.dspParams, enabled: !status.dspParams.enabled };
+    setStatus((prev) => ({ ...prev, dspParams: next }));
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("set_dsp_params", { params: next }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const toggleHearMyself = async () => {
+    const next = !status.hearMyself;
+    setStatus((prev) => ({ ...prev, hearMyself: next }));
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("set_hear_myself", { enabled: next }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const toggleMute = async () => {
+    const next = !status.micMuted;
+    setStatus((prev) => ({ ...prev, micMuted: next }));
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("set_mic_muted", { muted: next }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const updateVolumes = async (micGain: number, soundboardGain: number) => {
+    setStatus((prev) => ({ ...prev, micGain, soundboardGain }));
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("set_volumes", { micGain, soundboardGain }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleTestTone = async () => {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      await invoke("play_test_tone", { outputDevice: selectedMonitor || selectedVirtualOut || null });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleSpeakTts = async (saveToSoundboard: boolean) => {
+    if (!inTauri) return;
+    setError(null);
+    setTtsInfo(null);
+    setTtsBusy(true);
+    try {
+      const res = await invoke<TtsSpeakResult>("speak_tts", {
+        text: ttsText,
+        voiceId: ttsVoiceId,
+        rate: ttsRate,
+        pitch: ttsPitch,
+        presetId: ttsPresetId === "clean" ? null : ttsPresetId,
+        saveToSoundboard,
+        fallbackOutput: selectedMonitor || selectedVirtualOut || null,
+      });
+      if (res.savedSound) {
+        setSounds((prev) => [...prev, res.savedSound!]);
+      }
+      setTtsInfo(
+        `Reproducido (${res.durationSec.toFixed(1)} s) con ${res.engineUsed}${
+          res.savedSound ? " • Guardado en Soundboard" : ""
+        }${status.running ? " → enviado al micrófono virtual" : " (inicia el motor para enviarlo a Zoom/Discord/Meet)"}.`,
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTtsBusy(false);
+    }
+  };
+
+  const handleAddSound = async () => {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      const picked = await open({
+        multiple: true,
+        filters: [{ name: "Audio", extensions: ["wav", "mp3", "ogg", "flac"] }],
+      });
+      if (!picked) return;
+      const paths = Array.isArray(picked) ? picked : [picked];
+      for (const path of paths) {
+        const added = await invoke<SoundItem>("add_sound", { path });
+        setSounds((prev) => [...prev, added]);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handlePlaySound = async (id: string) => {
+    if (!inTauri) return;
+    try {
+      await invoke("play_sound", { id });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleRemoveSound = async (id: string) => {
+    if (!inTauri) return;
+    try {
+      await invoke("remove_sound", { id });
+      setSounds((prev) => prev.filter((s) => s.id !== id));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleStopSounds = async () => {
+    if (!inTauri) return;
+    try {
+      await invoke("stop_all_sounds");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleSelectAiModel = async (modelId: string | null) => {
+    if (!inTauri) return;
+    try {
+      setStatus(await invoke<EngineStatus>("select_ai_model", { modelId }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const toggleFavorite = (id: string) => {
+    setFavorites((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const categories = useMemo(() => {
+    const cats = Array.from(new Set(presets.map((p) => p.category)));
+    return ["Todas", "Favoritas", ...cats];
+  }, [presets]);
+
+  const filteredPresets = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return presets.filter((p) => {
+      if (category === "Favoritas" && !favorites.includes(p.id)) return false;
+      if (category !== "Todas" && category !== "Favoritas" && p.category !== category) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    });
+  }, [presets, category, favorites, search]);
+
+  const activePreset = useMemo(() => {
+    return (
+      presets.find((p) => p.id === status.activePresetId) ?? {
+        id: "custom",
+        name: "Personalizada (VoiceLab)",
+        category: "VoiceLab",
+        description: "Configuración manual activa en tiempo real.",
+        accent: "#ff5e3a",
+        params: status.dspParams,
+      }
+    );
+  }, [presets, status.activePresetId, status.dspParams]);
+
+  const inPct = Math.min(100, Math.round(meter.inputPeak * 100));
+  const outPct = Math.min(100, Math.round(meter.outputPeak * 100));
+
+  const activeInName = devices.inputs.find((d) => d.id === selectedInput)?.name ?? "Sin micrófono";
+  const activeVirtualName =
+    devices.outputs.find((d) => d.id === selectedVirtualOut)?.name ?? "Solo Monitor (Laptop)";
+  const activeMonitorName =
+    devices.outputs.find((d) => d.id === selectedMonitor)?.name ?? "Sin monitor";
+
+  return (
+    <div className="vh-shell">
+      {/* ==================== TOP STUDIO COMMAND BAR ==================== */}
+      <header className="vh-topbar">
+        <div className="vh-brand">
+          <BrandMark size={32} />
+          <div className="vh-brand-copy">
+            <strong>VoiceHispano</strong>
+            <span>v{APP_VERSION} • Audio Studio</span>
+          </div>
+        </div>
+
+        <nav className="vh-nav" aria-label="Secciones principales">
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "voices" ? "active" : ""}`}
+            onClick={() => setTab("voices")}
+          >
+            <IconMic size={15} />
+            Voces
+          </button>
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "tts" ? "active" : ""}`}
+            onClick={() => setTab("tts")}
+          >
+            <IconMessage size={15} />
+            Texto a Voz IA
+          </button>
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "soundboard" ? "active" : ""}`}
+            onClick={() => setTab("soundboard")}
+          >
+            <IconZap size={15} />
+            Soundboard
+          </button>
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "lab" ? "active" : ""}`}
+            onClick={() => setTab("lab")}
+          >
+            <IconFlask size={15} />
+            VoiceLab
+          </button>
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "ai" ? "active" : ""}`}
+            onClick={() => setTab("ai")}
+          >
+            <IconSparkles size={15} />
+            Modelos IA
+          </button>
+          <button
+            type="button"
+            className={`vh-nav-tab ${tab === "settings" ? "active" : ""}`}
+            onClick={() => setTab("settings")}
+          >
+            <IconSettings size={15} />
+            Ajustes
+          </button>
+        </nav>
+
+        <div className="vh-top-actions">
+          {availableUpdate && (
+            <button
+              type="button"
+              className="vh-pill-cta update-ready"
+              onClick={() => {
+                setTab("settings");
+                setSettingsTab("updates");
+              }}
+              title="Nueva actualización disponible"
+            >
+              <IconDownload size={14} />
+              v{availableUpdate.version}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`vh-pill-cta ${status.hearMyself ? "ear-on" : ""}`}
+            onClick={() => void toggleHearMyself()}
+            title="Activar/desactivar retorno en tus altavoces o auriculares"
+          >
+            <IconEar size={15} />
+            {status.hearMyself ? "Escuchándome" : "Escucharme"}
+          </button>
+          <button
+            type="button"
+            className={`vh-pill-cta ${status.running ? "live" : "start"}`}
+            onClick={() => void toggleEngine()}
+          >
+            {status.running ? <span className="pulse-dot" /> : <IconPower size={15} />}
+            {status.running ? `EN VIVO • ${(status.sampleRate / 1000).toFixed(0)}k` : "Iniciar Audio"}
+          </button>
+        </div>
+      </header>
+
+      {/* ==================== MAIN WORKSPACE ==================== */}
+      <main className="vh-main">
+        <div className="vh-container">
+          {error && (
+            <div className="vh-banner error">
+              <span>{error}</span>
+              <button type="button" className="btn-secondary" onClick={() => setError(null)}>
+                Cerrar
+              </button>
+            </div>
+          )}
+
+          {status.warning && (
+            <div className="vh-banner warn">
+              <span>{status.warning}</span>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setTab("settings");
+                  setSettingsTab("apps");
+                }}
+              >
+                Ver guía cable virtual
+              </button>
+            </div>
+          )}
+
+          {/* ==================== TAB: VOICES ==================== */}
+          {tab === "voices" && (
+            <>
+              <section className="vh-status-strip">
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>Ruta de audio en vivo</h2>
+                      <p>
+                        {status.running
+                          ? "Motor WASAPI activo. Habla por tu micrófono para ver los niveles moverse abajo."
+                          : "Pulsa «Iniciar Audio» arriba para encender tu micrófono y escucharte al instante."}
+                      </p>
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => void handleTestTone()}
+                        title="Reproduce un tono corto en tus altavoces/auriculares"
+                      >
+                        <IconBell size={14} />
+                        Probar altavoz
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => {
+                          setTab("settings");
+                          setSettingsTab("audio");
+                        }}
+                      >
+                        <IconSliders size={14} />
+                        Cambiar dispositivos
+                      </button>
+                    </div>
+                  </div>
+                  <div className="route-pills">
+                    <span className="route-badge">
+                      <IconMic size={13} /> <strong>{activeInName}</strong>
+                    </span>
+                    <span className="route-badge">
+                      <IconVideo size={13} /> <strong>{activeVirtualName}</strong>
+                    </span>
+                    <span className="route-badge">
+                      <IconHeadphones size={13} /> <strong>{activeMonitorName}</strong>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>Ajuste rápido: {activePreset.name}</h2>
+                      <p>Modifica tono y ambiente sin salir de tus llamadas.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        const orig = presets.find((p) => p.id === activePreset.id);
+                        if (orig) void handleApplyPreset(orig);
+                        else void updateDsp(DEFAULT_DSP);
+                      }}
+                    >
+                      <IconReset size={14} />
+                      Reset
+                    </button>
+                  </div>
+                  <div className="slider-grid">
+                    <div className="studio-fader">
+                      <div className="studio-fader-head">
+                        <span>Tono (Pitch)</span>
+                        <span>
+                          {status.dspParams.pitchSemitones > 0 ? "+" : ""}
+                          {status.dspParams.pitchSemitones.toFixed(1)} st
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={0.5}
+                        value={status.dspParams.pitchSemitones}
+                        onChange={(e) => void updateDsp({ pitchSemitones: parseFloat(e.target.value) })}
+                      />
+                    </div>
+                    <div className="studio-fader">
+                      <div className="studio-fader-head">
+                        <span>Timbre / Brillo</span>
+                        <span>{Math.round(status.dspParams.toneTilt * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.05}
+                        value={status.dspParams.toneTilt}
+                        onChange={(e) => void updateDsp({ toneTilt: parseFloat(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <div className="vh-toolbar">
+                <div className="chip-row" role="tablist" aria-label="Categorías">
+                  {categories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      role="tab"
+                      aria-selected={category === cat}
+                      className={`filter-chip ${category === cat ? "active" : ""}`}
+                      onClick={() => setCategory(cat)}
+                    >
+                      {cat === "Favoritas" && <IconStar size={12} filled={category === cat} />}
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+                <div className="search-input-wrap">
+                  <IconSearch size={15} />
+                  <input
+                    type="text"
+                    placeholder="Filtrar voces..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <section className="voice-deck-grid" aria-label="Tarjetas de voz">
+                {filteredPresets.map((preset) => {
+                  const isActive = status.activePresetId === preset.id;
+                  const isFav = favorites.includes(preset.id);
+                  return (
+                    <div
+                      key={preset.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`voice-deck-card ${isActive ? "active" : ""}`}
+                      style={{ ["--card-accent" as string]: preset.accent }}
+                      onClick={() => void handleApplyPreset(preset)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void handleApplyPreset(preset);
+                        }
+                      }}
+                    >
+                      <div className="deck-card-top">
+                        <div
+                          className="deck-icon-box"
+                          style={{ color: preset.accent, borderColor: `${preset.accent}44` }}
+                        >
+                          {getPresetIcon(preset.id, 19)}
+                        </div>
+                        <button
+                          type="button"
+                          className={`deck-fav-btn ${isFav ? "fav" : ""}`}
+                          aria-label={isFav ? `Quitar ${preset.name} de favoritas` : `Marcar ${preset.name} como favorita`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavorite(preset.id);
+                          }}
+                        >
+                          <IconStar size={15} filled={isFav} />
+                        </button>
+                      </div>
+                      <h3 className="deck-card-title">{preset.name}</h3>
+                      <p className="deck-card-desc">{preset.description}</p>
+                      <div className="deck-card-tags">
+                        {isActive && <span className="mini-tag live">ACTIVA</span>}
+                        <span className="mini-tag">{preset.category}</span>
+                        {preset.params.pitchSemitones !== 0 && (
+                          <span className="mini-tag">
+                            {preset.params.pitchSemitones > 0 ? "+" : ""}
+                            {preset.params.pitchSemitones} st
+                          </span>
+                        )}
+                        {preset.params.robotMix > 0 && <span className="mini-tag">Robot</span>}
+                        {preset.params.radioMix > 0 && <span className="mini-tag">Radio</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            </>
+          )}
+
+          {/* ==================== TAB: TEXTO A VOZ IA ==================== */}
+          {tab === "tts" && (
+            <div className="tts-layout">
+              <div className="vh-panel">
+                <div className="vh-panel-head">
+                  <div>
+                    <h2>Texto a Voz IA (Directo a Zoom / Discord / Meet)</h2>
+                    <p>
+                      Escribe cualquier frase en español o inglés y envíala con voces neuronales naturales + estilo de personaje opcional.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary danger"
+                    onClick={() => void handleStopSounds()}
+                  >
+                    <IconStop size={14} />
+                    Detener voz
+                  </button>
+                </div>
+
+                <textarea
+                  className="tts-textarea"
+                  value={ttsText}
+                  maxLength={600}
+                  placeholder="Escribe aquí lo que quieres decir en la llamada... (Ctrl + Enter para hablar)"
+                  onChange={(e) => setTtsText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !ttsBusy) {
+                      e.preventDefault();
+                      void handleSpeakTts(false);
+                    }
+                  }}
+                />
+
+                <div className="chip-row">
+                  {QUICK_TTS_PHRASES.map((phrase) => (
+                    <button
+                      key={phrase}
+                      type="button"
+                      className="filter-chip"
+                      onClick={() => setTtsText(phrase)}
+                    >
+                      {phrase.slice(0, 34)}...
+                    </button>
+                  ))}
+                </div>
+
+                <div className="slider-grid">
+                  <div className="field-col">
+                    <label htmlFor="tts-style">Estilo / Efecto de personaje encima</label>
+                    <select
+                      id="tts-style"
+                      className="vh-select"
+                      value={ttsPresetId}
+                      onChange={(e) => setTtsPresetId(e.target.value)}
+                    >
+                      <option value="clean">Voz Neural Pura (Sin filtro DSP)</option>
+                      {presets
+                        .filter((p) => p.id !== "clean")
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            Estilo {p.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className="studio-fader">
+                    <div className="studio-fader-head">
+                      <span>Velocidad</span>
+                      <span>
+                        {ttsRate > 0 ? "+" : ""}
+                        {ttsRate}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={80}
+                      step={5}
+                      value={ttsRate}
+                      onChange={(e) => setTtsRate(parseInt(e.target.value, 10))}
+                    />
+                  </div>
+
+                  <div className="studio-fader">
+                    <div className="studio-fader-head">
+                      <span>Tono Neural</span>
+                      <span>
+                        {ttsPitch > 0 ? "+" : ""}
+                        {ttsPitch} Hz
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={40}
+                      step={2}
+                      value={ttsPitch}
+                      onChange={(e) => setTtsPitch(parseInt(e.target.value, 10))}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={ttsBusy || !ttsText.trim()}
+                    onClick={() => void handleSpeakTts(false)}
+                  >
+                    <IconSend size={15} />
+                    {ttsBusy ? "Generando voz IA..." : "Hablar ahora"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={ttsBusy || !ttsText.trim()}
+                    onClick={() => void handleSpeakTts(true)}
+                  >
+                    <IconPlus size={15} />
+                    Hablar y guardar en Soundboard
+                  </button>
+                  <span style={{ fontSize: 11.5, color: "var(--text-dim)", marginLeft: "auto" }}>
+                    {ttsText.length}/600 caracteres • Ctrl+Enter
+                  </span>
+                </div>
+
+                {ttsInfo && <div className="vh-banner info">{ttsInfo}</div>}
+              </div>
+
+              <div className="vh-panel">
+                <div className="vh-panel-head">
+                  <div>
+                    <h2>Voces Hispanas IA ({ttsVoices.length})</h2>
+                    <p>Elige acento regional (Perú, México, España, Argentina, Colombia, Chile o Offline).</p>
+                  </div>
+                </div>
+                <div className="tts-voice-list">
+                  {ttsVoices.map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      className={`tts-voice-btn ${ttsVoiceId === v.id ? "active" : ""}`}
+                      onClick={() => setTtsVoiceId(v.id)}
+                    >
+                      <strong>{v.name}</strong>
+                      <span>
+                        {v.gender} • {v.style}
+                      </span>
+                      <span style={{ color: "#c4b5fd" }}>{v.engine}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB: SOUNDBOARD ==================== */}
+          {tab === "soundboard" && (
+            <div className="vh-panel">
+              <div className="vh-panel-head">
+                <div>
+                  <h2>Soundboard Instantáneo</h2>
+                  <p>
+                    Dispara efectos `.mp3`, `.wav`, `.ogg`, `.flac` o frases guardadas desde Texto a Voz IA.
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="button" className="btn-primary" onClick={() => void handleAddSound()}>
+                    <IconPlus size={15} />
+                    Agregar audios
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary danger"
+                    onClick={() => void handleStopSounds()}
+                  >
+                    <IconStop size={14} />
+                    Detener todo
+                  </button>
+                </div>
+              </div>
+
+              {sounds.length === 0 ? (
+                <div className="empty-box">
+                  <IconZap size={28} />
+                  <strong>Aún no tienes sonidos cargados</strong>
+                  <span>Agrega tus memes/efectos o guarda frases desde la pestaña «Texto a Voz IA».</span>
+                  <button type="button" className="btn-primary" onClick={() => void handleAddSound()}>
+                    <IconPlus size={15} />
+                    Elegir archivos de audio
+                  </button>
+                </div>
+              ) : (
+                <div className="pad-grid">
+                  {sounds.map((s) => (
+                    <div key={s.id} className="pad-card">
+                      <button
+                        type="button"
+                        className="pad-trigger"
+                        onClick={() => void handlePlaySound(s.id)}
+                      >
+                        <div className="pad-badge-icon">
+                          <IconPlay size={16} />
+                        </div>
+                        <strong style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {s.name}
+                        </strong>
+                        <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {s.durationSec.toFixed(1)} s • Click para disparar
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pad-del"
+                        aria-label={`Quitar ${s.name}`}
+                        onClick={() => void handleRemoveSound(s.id)}
+                      >
+                        <IconTrash size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== TAB: VOICELAB ==================== */}
+          {tab === "lab" && (
+            <div className="vh-panel">
+              <div className="vh-panel-head">
+                <div>
+                  <h2>VoiceLab — Consola DSP en Tiempo Real</h2>
+                  <p>Ajusta cada etapa de la cadena de audio sin cortes ni latencia extra.</p>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                    DSP {status.dspParams.enabled ? "Activo" : "Bypass"}
+                  </span>
+                  <Switch
+                    checked={status.dspParams.enabled}
+                    label="Activar cadena DSP"
+                    onChange={() => void toggleDspEnabled()}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void updateDsp(DEFAULT_DSP)}
+                  >
+                    <IconReset size={14} />
+                    Resetear todo
+                  </button>
+                </div>
+              </div>
+
+              <div className="slider-grid">
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Tono (Pitch)</span>
+                    <span>
+                      {status.dspParams.pitchSemitones > 0 ? "+" : ""}
+                      {status.dspParams.pitchSemitones.toFixed(1)} st
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    value={status.dspParams.pitchSemitones}
+                    onChange={(e) => void updateDsp({ pitchSemitones: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Timbre / Brillo</span>
+                    <span>{Math.round(status.dspParams.toneTilt * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={status.dspParams.toneTilt}
+                    onChange={(e) => void updateDsp({ toneTilt: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Robot / Modulador</span>
+                    <span>{Math.round(status.dspParams.robotMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.robotMix}
+                    onChange={(e) => void updateDsp({ robotMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Frecuencia Robot</span>
+                    <span>{Math.round(status.dspParams.robotFreqHz)} Hz</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={25}
+                    max={300}
+                    step={5}
+                    value={status.dspParams.robotFreqHz}
+                    onChange={(e) => void updateDsp({ robotFreqHz: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Radio / Walkie</span>
+                    <span>{Math.round(status.dspParams.radioMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.radioMix}
+                    onChange={(e) => void updateDsp({ radioMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Saturación (Drive)</span>
+                    <span>{Math.round(status.dspParams.drive * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.drive}
+                    onChange={(e) => void updateDsp({ drive: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Reverb / Espacio</span>
+                    <span>{Math.round(status.dspParams.reverbMix * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={status.dspParams.reverbMix}
+                    onChange={(e) => void updateDsp({ reverbMix: parseFloat(e.target.value) })}
+                  />
+                </div>
+                <div className="studio-fader">
+                  <div className="studio-fader-head">
+                    <span>Puerta de Ruido (Gate)</span>
+                    <span>{Math.round(status.dspParams.gateThresholdDb)} dB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-80}
+                    max={-20}
+                    step={1}
+                    value={status.dspParams.gateThresholdDb}
+                    onChange={(e) => void updateDsp({ gateThresholdDb: parseFloat(e.target.value) })}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB: AI MODELS ==================== */}
+          {tab === "ai" && (
+            <>
+              <div className="vh-panel">
+                <div className="vh-panel-head">
+                  <div>
+                    <h2>Modelos Locales ONNX / RVC</h2>
+                    <p>
+                      Coloca archivos <code>.onnx</code> propios o de licencia abierta en <code>models/</code> para conversión neuronal local.
+                    </p>
+                  </div>
+                  <button type="button" className="btn-secondary" onClick={() => void refreshAiModels()}>
+                    <IconRefresh size={14} />
+                    Reescanear carpeta
+                  </button>
+                </div>
+
+                <div className="vh-banner info">
+                  <span>
+                    <IconCpu size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                    {status.aiBackendCompiled
+                      ? "Backend ONNX DirectML compilado."
+                      : "Motor DSP activo • Ranura ONNX preparada (--features ai-onnx). Por derechos de autor no se incluyen voces clonadas de celebridades."}
+                  </span>
+                </div>
+
+                {aiModels.length === 0 ? (
+                  <div className="empty-box">
+                    <IconSparkles size={26} />
+                    <strong>Carpeta models/ vacía</strong>
+                    <span>Agrega modelos compatibles (.onnx) y pulsa Reescanear.</span>
+                  </div>
+                ) : (
+                  <div className="repo-grid">
+                    <div
+                      className="repo-box"
+                      style={{
+                        cursor: "pointer",
+                        borderColor: status.activeAiModel === null ? "var(--brand)" : undefined,
+                      }}
+                      onClick={() => void handleSelectAiModel(null)}
+                    >
+                      <span className="mini-tag">DSP</span>
+                      <strong>Solo filtros DSP</strong>
+                      <p>Latencia ultrabaja (&lt;5 ms)</p>
+                    </div>
+                    {aiModels.map((m) => (
+                      <div
+                        key={m.id}
+                        className="repo-box"
+                        style={{
+                          cursor: "pointer",
+                          borderColor: status.activeAiModel === m.id ? "var(--brand)" : undefined,
+                        }}
+                        onClick={() => void handleSelectAiModel(m.id)}
+                      >
+                        <span className="mini-tag">ONNX</span>
+                        <strong>{m.name}</strong>
+                        <p>{formatBytes(m.sizeBytes)}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="vh-panel">
+                <div className="vh-panel-head">
+                  <div>
+                    <h2>Proyectos Open-Source en GitHub (RVC / Clonación local)</h2>
+                    <p>
+                      Repositorios públicos recomendados para entrenar o correr modelos RVC de personajes con tu mismo cable virtual.
+                    </p>
+                  </div>
+                </div>
+                <div className="repo-grid">
+                  {GITHUB_ECOSYSTEM.map((r) => (
+                    <div key={r.name} className="repo-box">
+                      <span className="mini-tag">{r.tag}</span>
+                      <strong>{r.name}</strong>
+                      <code>https://{r.url}</code>
+                      <p>{r.desc}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* ==================== TAB: SETTINGS ==================== */}
+          {tab === "settings" && (
+            <>
+              <div className="chip-row" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === "audio"}
+                  className={`filter-chip ${settingsTab === "audio" ? "active" : ""}`}
+                  onClick={() => setSettingsTab("audio")}
+                >
+                  <IconHeadphones size={14} />
+                  Audio y Micrófono
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === "apps"}
+                  className={`filter-chip ${settingsTab === "apps" ? "active" : ""}`}
+                  onClick={() => setSettingsTab("apps")}
+                >
+                  <IconVideo size={14} />
+                  Guía Zoom / Discord / Meet
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === "updates"}
+                  className={`filter-chip ${settingsTab === "updates" ? "active" : ""}`}
+                  onClick={() => setSettingsTab("updates")}
+                >
+                  <IconDownload size={14} />
+                  Actualizaciones automáticas
+                </button>
+              </div>
+
+              {settingsTab === "audio" && (
+                <div className="settings-grid">
+                  <div className="vh-panel">
+                    <div className="vh-panel-head">
+                      <div>
+                        <h2>Dispositivos de Audio (WASAPI)</h2>
+                        <p>Si estás en tu laptop probando sin cable virtual, deja Salida Virtual en «Solo Monitor».</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => void refreshDevices()}
+                      >
+                        <IconRefresh size={14} />
+                        Redetectar
+                      </button>
+                    </div>
+
+                    <div className="field-col">
+                      <label htmlFor="vh-in">1. Micrófono físico (Entrada)</label>
+                      <select
+                        id="vh-in"
+                        className="vh-select"
+                        value={selectedInput}
+                        disabled={status.running}
+                        onChange={(e) => setSelectedInput(e.target.value)}
+                      >
+                        {devices.inputs.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.isVirtual ? "[VIRTUAL] " : ""}
+                            {d.name} ({Math.round(d.sampleRate / 1000)} kHz)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field-col">
+                      <label htmlFor="vh-vout">2. Salida Virtual (para Discord / Zoom / Meet)</label>
+                      <select
+                        id="vh-vout"
+                        className="vh-select"
+                        value={selectedVirtualOut}
+                        disabled={status.running}
+                        onChange={(e) => setSelectedVirtualOut(e.target.value)}
+                      >
+                        <option value="">(Solo Monitor — probar directo en mi laptop)</option>
+                        {devices.outputs.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.isVirtual ? "[VIRTUAL] " : ""}
+                            {d.name} ({Math.round(d.sampleRate / 1000)} kHz)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field-col">
+                      <label htmlFor="vh-mon">3. Monitor / Auriculares (Escucharme)</label>
+                      <select
+                        id="vh-mon"
+                        className="vh-select"
+                        value={selectedMonitor}
+                        disabled={status.running}
+                        onChange={(e) => setSelectedMonitor(e.target.value)}
+                      >
+                        <option value="">(Sin monitor)</option>
+                        {devices.outputs.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.isVirtual ? "[VIRTUAL] " : ""}
+                            {d.name} ({Math.round(d.sampleRate / 1000)} kHz)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
+                      <button type="button" className="btn-primary" onClick={() => void toggleEngine()}>
+                        <IconPower size={15} />
+                        {status.running ? "Detener motor" : "Iniciar motor con estos dispositivos"}
+                      </button>
+                      <button type="button" className="btn-secondary" onClick={() => void handleTestTone()}>
+                        <IconBell size={14} />
+                        Probar altavoz (Bip)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="vh-panel">
+                    <div className="vh-panel-head">
+                      <div>
+                        <h2>Opciones rápidas de monitoreo</h2>
+                        <p>Usa auriculares en tu laptop para evitar acople (eco) con el altavoz.</p>
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>Escucharme (Hear Myself)</strong>
+                        <span>Envía tu voz procesada hacia tus auriculares o altavoces.</span>
+                      </div>
+                      <Switch
+                        checked={status.hearMyself}
+                        label="Escucharme"
+                        onChange={() => void toggleHearMyself()}
+                      />
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>Efectos DSP activos</strong>
+                        <span>Desactívalo para pasar tu voz normal sin apagar el motor.</span>
+                      </div>
+                      <Switch
+                        checked={status.dspParams.enabled}
+                        label="Efectos DSP activos"
+                        onChange={() => void toggleDspEnabled()}
+                      />
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>Silenciar micrófono</strong>
+                        <span>Silencia tu voz pero deja pasar Texto a Voz IA y Soundboard.</span>
+                      </div>
+                      <Switch
+                        checked={status.micMuted}
+                        label="Silenciar micrófono"
+                        onChange={() => void toggleMute()}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {settingsTab === "apps" && (
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>Conectar VoiceHispano con Zoom, Discord y Google Meet</h2>
+                      <p>
+                        Recomendamos instalar el driver gratuito <strong>VB-Audio Virtual Cable</strong> (el driver virtual de Voicemod solo enruta cuando la app de Voicemod está abierta).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="repo-grid">
+                    <div className="repo-box">
+                      <span className="mini-tag">Paso 1 • Cable Virtual</span>
+                      <strong>VB-Audio Virtual Cable</strong>
+                      <code>https://vb-audio.com/Cable/</code>
+                      <p>
+                        Instálalo una vez y reinicia. Luego elige <code>CABLE Input</code> como Salida Virtual en VoiceHispano.
+                      </p>
+                    </div>
+                    <div className="repo-box">
+                      <span className="mini-tag">Discord</span>
+                      <strong>Ajustes → Voz y Video</strong>
+                      <p>
+                        En <em>Dispositivo de entrada</em> elige <code>CABLE Output</code>. Desactiva supresión Krisp para conservar efectos extremos y TTS.
+                      </p>
+                    </div>
+                    <div className="repo-box">
+                      <span className="mini-tag">Zoom / Google Meet</span>
+                      <strong>Configuración → Audio → Micrófono</strong>
+                      <p>
+                        Elige <code>CABLE Output</code> y pon la supresión de ruido en <strong>Bajo / Desactivado</strong> para que el Soundboard y TTS suenen nítidos.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {settingsTab === "updates" && (
+                <div className="vh-panel">
+                  <div className="vh-panel-head">
+                    <div>
+                      <h2>Actualizaciones automáticas (GitHub Releases)</h2>
+                      <p>
+                        Versión instalada: <strong>v{APP_VERSION}</strong> • Repositorio público:{" "}
+                        <code>github.com/anjelojcr/voice-hispano</code>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={checkingUpdate || installingUpdate}
+                      onClick={() => void checkForUpdates(false)}
+                    >
+                      <IconRefresh size={14} />
+                      {checkingUpdate ? "Buscando..." : "Buscar actualizaciones"}
+                    </button>
+                  </div>
+
+                  <div className="vh-banner info">
+                    <span>{updateMsg}</span>
+                    {availableUpdate && (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={installingUpdate}
+                        onClick={() => void installUpdateNow()}
+                      >
+                        <IconDownload size={15} />
+                        {installingUpdate
+                          ? "Instalando..."
+                          : `Actualizar a v${availableUpdate.version}`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </main>
+
+      {/* ==================== DOCKED PRO-AUDIO CONSOLE BAR ==================== */}
+      <footer className="vh-console" aria-label="Consola de mezcla en vivo">
+        <div className="console-active">
+          <div
+            className="console-active-icon"
+            style={{
+              background: `${activePreset.accent}24`,
+              color: activePreset.accent,
+              border: `1px solid ${activePreset.accent}55`,
+            }}
+          >
+            {getPresetIcon(activePreset.id, 19)}
+          </div>
+          <div className="console-active-copy">
+            <strong>{activePreset.name}</strong>
+            <span>
+              {status.running
+                ? status.dspParams.enabled
+                  ? `Procesando • Gate ${meter.gateOpen ? "Abierta" : "Cerrada"}`
+                  : "En bypass (voz directa)"
+                : "Motor apagado"}
+            </span>
+          </div>
+        </div>
+
+        <div className="console-center">
+          <div className="console-controls">
+            <button
+              type="button"
+              className={`console-icon-btn ${status.dspParams.enabled ? "on-mint" : ""}`}
+              onClick={() => void toggleDspEnabled()}
+              title={status.dspParams.enabled ? "Pausar efectos (Bypass)" : "Activar efectos"}
+              aria-label="Alternar efectos DSP"
+            >
+              <IconFlask size={16} />
+            </button>
+            <button
+              type="button"
+              className={`console-icon-btn ${status.hearMyself ? "on-violet" : ""}`}
+              onClick={() => void toggleHearMyself()}
+              title="Escucharme"
+              aria-label="Escucharme"
+            >
+              <IconEar size={16} />
+            </button>
+            <button
+              type="button"
+              className={`console-icon-btn ${status.micMuted ? "on-danger" : ""}`}
+              onClick={() => void toggleMute()}
+              title={status.micMuted ? "Reactivar micrófono" : "Silenciar micrófono"}
+              aria-label="Silenciar micrófono"
+            >
+              {status.micMuted ? <IconMicOff size={16} /> : <IconMic size={16} />}
+            </button>
+            <button
+              type="button"
+              className="console-icon-btn"
+              onClick={() => void handleStopSounds()}
+              title="Detener todos los sonidos / TTS"
+              aria-label="Detener sonidos"
+            >
+              <IconStop size={14} />
+            </button>
+          </div>
+
+          <div className="console-meters">
+            <div className="vu-row">
+              <span>MIC</span>
+              <div className="vu-track">
+                <div className="vu-fill" style={{ width: `${inPct}%` }} />
+              </div>
+              <span>{inPct}%</span>
+            </div>
+            <div className="vu-row">
+              <span>OUT</span>
+              <div className="vu-track">
+                <div className="vu-fill" style={{ width: `${outPct}%` }} />
+              </div>
+              <span>{outPct}%</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="console-gains">
+          <div className="mini-fader">
+            <div className="mini-fader-top">
+              <span>
+                <IconMic size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
+                Mic
+              </span>
+              <span>{Math.round(status.micGain * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.02}
+              value={status.micGain}
+              aria-label="Ganancia del micrófono"
+              onChange={(e) => void updateVolumes(parseFloat(e.target.value), status.soundboardGain)}
+            />
+          </div>
+          <div className="mini-fader">
+            <div className="mini-fader-top">
+              <span>
+                <IconVolume size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
+                FX/TTS
+              </span>
+              <span>{Math.round(status.soundboardGain * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1.5}
+              step={0.02}
+              value={status.soundboardGain}
+              aria-label="Ganancia de Soundboard y TTS"
+              onChange={(e) => void updateVolumes(status.micGain, parseFloat(e.target.value))}
+            />
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

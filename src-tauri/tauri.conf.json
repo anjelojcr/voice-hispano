@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VoiceHispano",
+  "version": "0.2.0",
+  "identifier": "com.anjelojcr.voicehispano",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "VoiceHispano — Modulador de Voz, TTS IA & Soundboard",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 620,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZGNTdFODZDRDY1RkFGQTIKUldTaXIxL1diT2hYLzVCb2cwRGdXc1NNUHMxTDhhT2dnU3Mya0s4OGNZcEZYc3Y2ZlhqampJRUgK",
+      "endpoints": [
+        "https://github.com/anjelojcr/voice-hispano/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}
