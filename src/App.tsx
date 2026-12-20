@@ -19,6 +19,8 @@ import {
   IconMic,
   IconMicOff,
   IconMonitor,
+  IconPanelClose,
+  IconPanelLeft,
   IconPlay,
   IconPlus,
   IconPower,
@@ -57,8 +59,19 @@ import type {
 type MainTab = "voices" | "tts" | "recorder" | "soundboard" | "lab" | "ai" | "settings";
 type SettingsSubTab = "audio" | "overlay" | "shortcuts" | "apps" | "updates";
 
-const APP_VERSION = "0.3.1";
+const APP_VERSION = "0.3.2";
 const FAVORITES_KEY = "voicehispano_favs_v1";
+const SIDEBAR_KEY = "voicehispano_sidebar_open_v1";
+
+const TAB_TITLES: Record<MainTab, string> = {
+  voices: "Voces y Efectos",
+  tts: "Texto a Voz IA",
+  recorder: "Grabadora de Voz",
+  soundboard: "Soundboard",
+  lab: "VoiceLab Pro",
+  ai: "Modelos IA (.onnx)",
+  settings: "Ajustes",
+};
 
 const DEFAULT_DSP: DspParams = {
   enabled: true,
@@ -167,6 +180,15 @@ function Switch({
 export default function App() {
   const inTauri = useMemo(() => isTauriRuntime(), []);
   const [tab, setTab] = useState<MainTab>("voices");
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    if (typeof window !== "undefined" && window.innerWidth <= 840) return false;
+    try {
+      const saved = localStorage.getItem(SIDEBAR_KEY);
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
   const [settingsTab, setSettingsTab] = useState<SettingsSubTab>("audio");
   const [category, setCategory] = useState("Todas");
   const [search, setSearch] = useState("");
@@ -246,6 +268,21 @@ export default function App() {
       void invoke("set_favorite_presets", { ids: favorites });
     }
   }, [favorites, inTauri]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [sidebarOpen]);
+
+  const selectTab = (next: MainTab) => {
+    setTab(next);
+    if (typeof window !== "undefined" && window.innerWidth <= 840) {
+      setSidebarOpen(false);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -729,123 +766,192 @@ export default function App() {
   const activeMonitorName =
     devices.outputs.find((d) => d.id === selectedMonitor)?.name ?? "Sin monitor";
 
+  const isRecording = status.recording || meter.recording;
+
   return (
     <div className="vh-shell">
-      {/* ==================== TOP STUDIO COMMAND BAR ==================== */}
-      <header className="vh-topbar">
-        <div className="vh-brand">
-          <BrandMark size={32} />
-          <div className="vh-brand-copy">
-            <strong>VoiceHispano</strong>
-            <span>v{APP_VERSION} • {presets.length} Voces</span>
-          </div>
-        </div>
+      {/* Mobile/narrow backdrop when drawer is open */}
+      <div
+        className={`vh-sidebar-backdrop ${sidebarOpen ? "open" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
 
-        <nav className="vh-nav" aria-label="Secciones principales">
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "voices" ? "active" : ""}`}
-            onClick={() => setTab("voices")}
-          >
-            <IconMic size={15} />
-            Voces
-          </button>
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "tts" ? "active" : ""}`}
-            onClick={() => setTab("tts")}
-          >
-            <IconMessage size={15} />
-            Texto a Voz IA
-          </button>
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "recorder" ? "active" : ""}`}
-            onClick={() => setTab("recorder")}
-          >
-            <IconRecord size={15} />
-            Grabadora
-          </button>
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "soundboard" ? "active" : ""}`}
-            onClick={() => setTab("soundboard")}
-          >
-            <IconZap size={15} />
-            Soundboard
-          </button>
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "lab" ? "active" : ""}`}
-            onClick={() => setTab("lab")}
-          >
-            <IconFlask size={15} />
-            VoiceLab
-          </button>
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "ai" ? "active" : ""}`}
-            onClick={() => setTab("ai")}
-          >
-            <IconSparkles size={15} />
-            Modelos IA
-          </button>
-          <button
-            type="button"
-            className={`vh-nav-tab ${tab === "settings" ? "active" : ""}`}
-            onClick={() => setTab("settings")}
-          >
-            <IconSettings size={15} />
-            Ajustes
-          </button>
-        </nav>
-
-        <div className="vh-top-actions">
-          <button
-            type="button"
-            className="vh-pill-cta"
-            onClick={() => setWheelOpen(true)}
-            title="Rueda rápida de voces (Ctrl+Shift+R)"
-          >
-            <IconWheel size={15} />
-            Rueda
-          </button>
-          {availableUpdate && (
+      {/* ==================== COLLAPSIBLE LEFT SIDEBAR ==================== */}
+      <aside
+        className={`vh-sidebar ${sidebarOpen ? "" : "collapsed"}`}
+        aria-label="Menú lateral"
+        aria-hidden={!sidebarOpen}
+      >
+        <div className="vh-sidebar-inner">
+          <div className="vh-sidebar-head">
+            <div className="vh-brand">
+              <BrandMark size={32} />
+              <div className="vh-brand-copy">
+                <strong>VoiceHispano</strong>
+                <span>v{APP_VERSION} • Studio</span>
+              </div>
+            </div>
             <button
               type="button"
-              className="vh-pill-cta update-ready"
-              onClick={() => {
-                setTab("settings");
-                setSettingsTab("updates");
-              }}
-              title="Nueva actualización disponible"
+              className="vh-menu-toggle"
+              onClick={() => setSidebarOpen(false)}
+              title="Ocultar menú lateral"
+              aria-label="Ocultar menú lateral"
             >
-              <IconDownload size={14} />
-              v{availableUpdate.version}
+              <IconPanelClose size={16} />
             </button>
-          )}
-          <button
-            type="button"
-            className={`vh-pill-cta ${status.hearMyself ? "ear-on" : ""}`}
-            onClick={() => void toggleHearMyself()}
-            title="Activar/desactivar retorno (Ctrl+Shift+H)"
-          >
-            <IconEar size={15} />
-            {status.hearMyself ? "Escuchándome" : "Escucharme"}
-          </button>
-          <button
-            type="button"
-            className={`vh-pill-cta ${status.running ? "live" : "start"}`}
-            onClick={() => void toggleEngine()}
-          >
-            {status.running ? <span className="pulse-dot" /> : <IconPower size={15} />}
-            {status.running ? `EN VIVO • ${(status.sampleRate / 1000).toFixed(0)}k` : "Iniciar Audio"}
-          </button>
-        </div>
-      </header>
+          </div>
 
-      {/* ==================== MAIN WORKSPACE ==================== */}
-      <main className="vh-main">
+          <nav className="vh-nav-vertical" aria-label="Secciones principales">
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "voices" ? "active" : ""}`}
+              onClick={() => selectTab("voices")}
+            >
+              <IconMic size={17} />
+              <span>Voces</span>
+              <span className="vh-nav-badge">{presets.length || 28}</span>
+            </button>
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "tts" ? "active" : ""}`}
+              onClick={() => selectTab("tts")}
+            >
+              <IconMessage size={17} />
+              <span>Texto a Voz IA</span>
+            </button>
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "recorder" ? "active" : ""}`}
+              onClick={() => selectTab("recorder")}
+            >
+              <IconRecord size={17} />
+              <span>Grabadora</span>
+              {isRecording && <span className="vh-nav-badge rec">REC</span>}
+            </button>
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "soundboard" ? "active" : ""}`}
+              onClick={() => selectTab("soundboard")}
+            >
+              <IconZap size={17} />
+              <span>Soundboard</span>
+              {sounds.length > 0 && <span className="vh-nav-badge">{sounds.length}</span>}
+            </button>
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "lab" ? "active" : ""}`}
+              onClick={() => selectTab("lab")}
+            >
+              <IconFlask size={17} />
+              <span>VoiceLab</span>
+            </button>
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "ai" ? "active" : ""}`}
+              onClick={() => selectTab("ai")}
+            >
+              <IconSparkles size={17} />
+              <span>Modelos IA</span>
+            </button>
+            <button
+              type="button"
+              className={`vh-nav-item ${tab === "settings" ? "active" : ""}`}
+              onClick={() => selectTab("settings")}
+            >
+              <IconSettings size={17} />
+              <span>Ajustes</span>
+            </button>
+          </nav>
+
+          <div className="vh-sidebar-foot">
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ width: "100%", justifyContent: "flex-start" }}
+              onClick={() => {
+                setWheelOpen(true);
+                if (typeof window !== "undefined" && window.innerWidth <= 840) {
+                  setSidebarOpen(false);
+                }
+              }}
+            >
+              <IconWheel size={15} />
+              Rueda Rápida
+              <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--text-dim)" }}>
+                Ctrl+Shift+R
+              </span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* ==================== RIGHT BODY COLUMN ==================== */}
+      <div className="vh-body">
+        {/* ==================== SLIM RESPONSIVE TOP BAR ==================== */}
+        <header className="vh-topbar">
+          <div className="vh-top-left">
+            <button
+              type="button"
+              className="vh-menu-toggle"
+              onClick={() => setSidebarOpen((v) => !v)}
+              title={sidebarOpen ? "Ocultar menú lateral" : "Mostrar menú lateral"}
+              aria-label={sidebarOpen ? "Ocultar menú lateral" : "Mostrar menú lateral"}
+            >
+              {sidebarOpen ? <IconPanelClose size={17} /> : <IconPanelLeft size={17} />}
+            </button>
+            {!sidebarOpen && <BrandMark size={26} />}
+            <h1 className="vh-page-title">{TAB_TITLES[tab]}</h1>
+          </div>
+
+          <div className="vh-top-actions">
+            {availableUpdate && (
+              <button
+                type="button"
+                className="vh-pill-cta update-ready"
+                onClick={() => {
+                  selectTab("settings");
+                  setSettingsTab("updates");
+                }}
+                title="Nueva actualización disponible"
+              >
+                <IconDownload size={14} />
+                v{availableUpdate.version}
+              </button>
+            )}
+            <button
+              type="button"
+              className="vh-pill-cta"
+              onClick={() => setWheelOpen(true)}
+              title="Rueda rápida de voces (Ctrl+Shift+R)"
+            >
+              <IconWheel size={15} />
+              <span className="vh-pill-label-hide-sm">Rueda</span>
+            </button>
+            <button
+              type="button"
+              className={`vh-pill-cta ${status.hearMyself ? "ear-on" : ""}`}
+              onClick={() => void toggleHearMyself()}
+              title="Activar/desactivar retorno (Ctrl+Shift+H)"
+            >
+              <IconEar size={15} />
+              <span className="vh-pill-label-hide-sm">
+                {status.hearMyself ? "Escuchándome" : "Escucharme"}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`vh-pill-cta ${status.running ? "live" : "start"}`}
+              onClick={() => void toggleEngine()}
+            >
+              {status.running ? <span className="pulse-dot" /> : <IconPower size={15} />}
+              {status.running ? `EN VIVO • ${(status.sampleRate / 1000).toFixed(0)}k` : "Iniciar Audio"}
+            </button>
+          </div>
+        </header>
+
+        {/* ==================== MAIN WORKSPACE ==================== */}
+        <main className="vh-main">
         <div className="vh-container">
           {error && (
             <div className="vh-banner error">
@@ -2337,7 +2443,8 @@ export default function App() {
             />
           </div>
         </div>
-      </footer>
+        </footer>
+      </div>
 
       <VoiceWheel
         open={wheelOpen}

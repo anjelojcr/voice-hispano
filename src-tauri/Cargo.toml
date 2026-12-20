@@ -1,6 +1,6 @@
 [package]
 name = "voice-hispano"
-version = "0.3.1"
+version = "0.3.2"
 description = "VoiceHispano: modulador de voz en tiempo real, Texto a Voz IA en español, Superposición HUD, Atajos globales, Rueda rápida y Soundboard"
 authors = ["anjelojcr"]
 edition = "2021"

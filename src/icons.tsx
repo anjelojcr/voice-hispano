@@ -284,6 +284,26 @@ export const IconFolder = ({ size = 15, className, style }: IconProps) => (
   </svg>
 );
 
+export const IconPanelLeft = ({ size = 18, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="M9 3v18" />
+  </svg>
+);
+
+export const IconPanelClose = ({ size = 18, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="M9 3v18m7-6l-3-3l3-3" />
+  </svg>
+);
+
+export const IconClose = ({ size = 16, className, style }: IconProps) => (
+  <svg {...svgProps(size, className, style)}>
+    <path d="M18 6L6 18M6 6l12 12" />
+  </svg>
+);
+
 export function getPresetIcon(presetId: string, size = 20): ReactNode {
   switch (presetId) {
     case "clean":

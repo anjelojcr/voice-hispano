@@ -63,40 +63,73 @@ select {
   border-radius: 999px;
 }
 
-/* ==================== APP SHELL (ORIGINAL TOP-HEADER + DOCKED CONSOLE) ==================== */
+/* ==================== APP SHELL (COLLAPSIBLE LEFT SIDEBAR + RESPONSIVE BODY) ==================== */
 .vh-shell {
-  display: grid;
-  grid-template-rows: 64px 1fr 78px;
+  display: flex;
   height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  position: relative;
   background:
     radial-gradient(ellipse 65% 45% at 15% 0%, rgba(255, 94, 58, 0.08), transparent 60%),
     radial-gradient(ellipse 55% 45% at 92% 10%, rgba(139, 92, 246, 0.09), transparent 60%),
     var(--bg-base);
 }
 
-/* ==================== TOP STUDIO COMMAND BAR ==================== */
-.vh-topbar {
+.vh-sidebar-backdrop {
+  display: none;
+}
+
+/* ==================== COLLAPSIBLE LEFT SIDEBAR ==================== */
+.vh-sidebar {
+  width: 224px;
+  flex-shrink: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: rgba(14, 16, 23, 0.96);
+  border-right: 1px solid var(--border);
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
+  overflow: hidden;
+  z-index: 40;
+}
+
+.vh-sidebar.collapsed {
+  width: 0;
+  border-right-color: transparent;
+}
+
+.vh-sidebar-inner {
+  width: 224px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 12px 14px;
+  gap: 14px;
+}
+
+.vh-sidebar-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 0 20px;
-  background: rgba(16, 18, 25, 0.92);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--border);
-  z-index: 20;
+  gap: 8px;
+  padding: 2px 4px;
 }
 
 .vh-brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  min-width: 0;
+}
+
+.vh-brand-copy {
+  min-width: 0;
 }
 
 .vh-brand-copy strong {
   display: block;
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 800;
   letter-spacing: -0.02em;
   background: linear-gradient(90deg, #ffffff 0%, #ffd5ca 100%);
@@ -111,42 +144,123 @@ select {
   font-weight: 600;
 }
 
-.vh-nav {
+.vh-nav-vertical {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid var(--border);
-  padding: 4px;
-  border-radius: 13px;
-  overflow-x: auto;
+  flex: 1;
+  overflow-y: auto;
 }
 
-.vh-nav-tab {
-  display: inline-flex;
+.vh-nav-item {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
-  border-radius: 9px;
-  border: none;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  white-space: nowrap;
+  text-align: left;
   transition: all 0.14s ease;
 }
 
-.vh-nav-tab:hover {
+.vh-nav-item:hover {
   color: var(--text);
   background: rgba(255, 255, 255, 0.05);
 }
 
-.vh-nav-tab.active {
+.vh-nav-item.active {
   background: linear-gradient(135deg, var(--brand) 0%, #ff7a45 100%);
   color: #ffffff;
   box-shadow: 0 4px 16px var(--brand-glow);
+}
+
+.vh-nav-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.vh-nav-badge.rec {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.vh-sidebar-foot {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ==================== RIGHT BODY COLUMN ==================== */
+.vh-body {
+  flex: 1;
+  min-width: 0;
+  height: 100vh;
+  display: grid;
+  grid-template-rows: 58px minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+/* ==================== SLIM RESPONSIVE TOP BAR ==================== */
+.vh-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 18px;
+  min-width: 0;
+  background: rgba(16, 18, 25, 0.9);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+  z-index: 20;
+}
+
+.vh-top-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vh-menu-toggle {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.vh-menu-toggle:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.vh-page-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .vh-top-actions {
@@ -161,7 +275,7 @@ select {
   align-items: center;
   gap: 7px;
   height: 36px;
-  padding: 0 14px;
+  padding: 0 13px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--bg-card);
@@ -169,6 +283,7 @@ select {
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.15s ease;
 }
 
@@ -210,18 +325,22 @@ select {
   background: currentColor;
 }
 
-/* ==================== MAIN SCROLL AREA ==================== */
+/* ==================== MAIN SCROLL AREA (ZERO HORIZONTAL OVERFLOW) ==================== */
 .vh-main {
+  min-width: 0;
   overflow-y: auto;
-  padding: 20px 26px 28px;
+  overflow-x: hidden;
+  padding: 18px 20px 24px;
 }
 
 .vh-container {
-  max-width: 1260px;
+  max-width: 1280px;
+  width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 /* Banners */
@@ -257,8 +376,9 @@ select {
 /* ==================== STATUS & QUICK-TUNE STRIP ==================== */
 .vh-status-strip {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 14px;
+  min-width: 0;
 }
 
 .vh-panel {
@@ -269,6 +389,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .vh-panel-head {
@@ -371,7 +492,9 @@ select {
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   color: var(--text-muted);
-  min-width: 220px;
+  flex: 1 1 180px;
+  max-width: 280px;
+  min-width: 0;
 }
 
 .search-input-wrap:focus-within {
@@ -391,8 +514,9 @@ select {
 /* ==================== ORIGINAL BENTO STUDIO VOICE DECK CARDS ==================== */
 .voice-deck-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 12px;
+  min-width: 0;
 }
 
 .voice-deck-card {
@@ -518,8 +642,9 @@ select {
 /* ==================== STUDIO SLIDERS ==================== */
 .slider-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
   gap: 10px;
+  min-width: 0;
 }
 
 .studio-fader {
@@ -530,6 +655,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .studio-fader-head {
@@ -556,9 +682,10 @@ select {
 /* ==================== TTS STUDIO ==================== */
 .tts-layout {
   display: grid;
-  grid-template-columns: 1.35fr 1fr;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+  min-width: 0;
 }
 
 .tts-textarea {
@@ -804,8 +931,9 @@ select {
 /* Settings & Info Grids */
 .settings-grid {
   display: grid;
-  grid-template-columns: 1.15fr 0.95fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
   gap: 16px;
+  min-width: 0;
 }
 
 .setting-row {
@@ -877,13 +1005,14 @@ select {
   gap: 10px;
 }
 
-/* ==================== DOCKED BOTTOM PRO-AUDIO CONSOLE STRIP ==================== */
+/* ==================== DOCKED PRO-AUDIO CONSOLE STRIP ==================== */
 .vh-console {
   display: grid;
-  grid-template-columns: 230px 1fr 290px;
+  grid-template-columns: minmax(0, 185px) minmax(0, 1fr) minmax(0, 225px);
   align-items: center;
-  gap: 18px;
-  padding: 0 22px;
+  gap: 14px;
+  padding: 11px 18px;
+  min-width: 0;
   background: var(--bg-console);
   border-top: 1px solid var(--border);
   z-index: 20;
@@ -927,18 +1056,20 @@ select {
 .console-center {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
 }
 
 .console-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .console-icon-btn {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--bg-card);
@@ -973,6 +1104,7 @@ select {
 
 .console-meters {
   flex: 1;
+  min-width: 90px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1029,14 +1161,68 @@ select {
   margin: 0;
 }
 
-@media (max-width: 1040px) {
+@media (max-width: 1080px) {
   .vh-status-strip,
   .tts-layout,
   .settings-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .vh-console {
-    grid-template-columns: 180px 1fr 220px;
+    grid-template-columns: minmax(0, 155px) minmax(0, 1fr) minmax(0, 190px);
+    gap: 10px;
+    padding: 10px 14px;
+  }
+}
+
+@media (max-width: 840px) {
+  .vh-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 244px;
+    transform: translateX(0);
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.65);
+  }
+  .vh-sidebar.collapsed {
+    width: 244px;
+    transform: translateX(-105%);
+    pointer-events: none;
+  }
+  .vh-sidebar-backdrop.open {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 6, 10, 0.62);
+    backdrop-filter: blur(4px);
+    z-index: 35;
+  }
+  .vh-console {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    row-gap: 10px;
+  }
+  .console-center {
+    grid-column: 1 / -1;
+    order: 2;
+  }
+  .vh-pill-label-hide-sm {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .vh-main {
+    padding: 14px 12px 20px;
+  }
+  .vh-topbar {
+    padding: 0 12px;
+  }
+  .vh-console {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .console-center {
+    flex-wrap: wrap;
   }
 }
 
